@@ -13,8 +13,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo run --locked --release -- configs/stdp.toml out
+      - run: cargo run --locked --release -- configs/single_neuron.toml out
       - uses: actions/upload-artifact@v4
         with:
-          name: stdp-curve
+          name: results
           path: out/

@@ -1,4 +1,4 @@
-//! Conductance synapse with pair-based spike-timing-dependent plasticity.
+//! Basal conductance synapse with pair-based spike-timing-dependent plasticity.
 
 use serde::Deserialize;
 
@@ -22,7 +22,7 @@ pub struct TraceParams {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PlasticityParams {
+pub struct BasalPlasticityParams {
     /// Left by presynaptic input, read when the neuron spikes.
     pub ltp: TraceParams,
     /// Left by a postsynaptic spike, read when input arrives.
@@ -77,7 +77,7 @@ pub struct Synapse {
 }
 
 impl Synapse {
-    pub fn new(p: &SynapseParams, plasticity: &PlasticityParams, dt: f64) -> Self {
+    pub fn new(p: &SynapseParams, plasticity: &BasalPlasticityParams, dt: f64) -> Self {
         Synapse {
             weight: p.weight,
             conductance: 0.0,
@@ -95,14 +95,14 @@ impl Synapse {
 
     /// Presynaptic input arrives: open the conductance, then depress if the
     /// neuron fired recently.
-    pub fn on_input(&mut self, p: &SynapseParams, l: &PlasticityParams) {
+    pub fn on_input(&mut self, p: &SynapseParams, l: &BasalPlasticityParams) {
         self.conductance += self.weight;
         self.change(p, -l.ltd.amplitude * self.post.value());
         self.pre.bump();
     }
 
     /// The neuron fired: potentiate if input arrived recently.
-    pub fn on_spike(&mut self, p: &SynapseParams, l: &PlasticityParams) {
+    pub fn on_spike(&mut self, p: &SynapseParams, l: &BasalPlasticityParams) {
         self.change(p, l.ltp.amplitude * self.pre.value());
         self.post.bump();
     }

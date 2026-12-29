@@ -1,8 +1,8 @@
-//! Renders the experiment as a standalone SVG.
+//! Renders the experiments as standalone SVGs.
 
 use std::fmt::Write;
 
-use crate::stdp::Point;
+use crate::{coactivity::Outcome, stdp::Point};
 
 const INK: &str = "#191919";
 const MUTED: &str = "#666666";
@@ -30,7 +30,7 @@ fn path(points: impl Iterator<Item = (f64, f64)>) -> String {
 fn text(s: &mut String, x: f64, y: f64, anchor: &str, fill: &str, body: &str) {
     let _ = writeln!(
         s,
-        r#"<text x="{x:.1}" y="{y:.1}" text-anchor="{anchor}" fill="{fill}">{body}</text>"#
+        r##"<text x="{x:.1}" y="{y:.1}" text-anchor="{anchor}" fill="{fill}" stroke="#ffffff" stroke-width="4" paint-order="stroke">{body}</text>"##
     );
 }
 
@@ -155,6 +155,172 @@ pub fn stdp_svg(points: &[Point], reference: &[(f64, f64)], examples: &[Example]
         INK,
         "Target curve (read from figure)",
     );
+    s.push_str("</svg>\n");
+    s
+}
+
+/// Two outcomes side by side, then the distance and timing windows.
+pub fn compartments_svg(
+    intact: &Outcome,
+    blocked: &Outcome,
+    separation: &[(f64, f64)],
+    lag: &[(f64, f64)],
+) -> String {
+    let mut s = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="system-ui, sans-serif" font-size="12">
+<rect width="{W}" height="{H}" fill="#ffffff"/>
+<text x="{LEFT}" y="30" fill="{INK}" font-size="17" font-weight="600">One neuron, two learning rules</text>
+"##
+    );
+
+    // Bars: which synapses strengthen, with and without spikes.
+    let (top, bottom) = (90.0, 300.0);
+    let py = |y: f64| scale(y, (0.0, 60.0), (bottom, top));
+    text(
+        &mut s,
+        LEFT,
+        62.0,
+        "start",
+        MUTED,
+        "Change in EPSC amplitude",
+    );
+    for y in [0.0, 20.0, 40.0, 60.0] {
+        line(
+            &mut s,
+            (LEFT, py(y)),
+            (RIGHT, py(y)),
+            if y == 0.0 { AXIS } else { GRID },
+        );
+        text(
+            &mut s,
+            LEFT - 8.0,
+            py(y) + 4.0,
+            "end",
+            MUTED,
+            &format!("{y}%"),
+        );
+    }
+    let groups = [
+        ("Basal synapse", intact.basal, blocked.basal),
+        (
+            "Apical, clustered",
+            intact.apical_cluster,
+            blocked.apical_cluster,
+        ),
+        (
+            "Apical, isolated",
+            intact.apical_isolated,
+            blocked.apical_isolated,
+        ),
+    ];
+    let group_width = (RIGHT - LEFT) / groups.len() as f64;
+    for (i, (label, with, without)) in groups.into_iter().enumerate() {
+        let centre = LEFT + (i as f64 + 0.5) * group_width;
+        for (x, value, fill) in [
+            (centre - 45.0, with, MODEL),
+            (centre + 1.0, without, TARGET),
+        ] {
+            let height = bottom - py(value);
+            if height > 4.0 {
+                let _ = writeln!(
+                    s,
+                    r#"<path d="M{x:.1} {bottom}v{:.1}q0 -4 4 -4h36q4 0 4 4v{:.1}z" fill="{fill}"/>"#,
+                    4.0 - height,
+                    height - 4.0
+                );
+            }
+            text(
+                &mut s,
+                x + 22.0,
+                py(value) - 6.0,
+                "middle",
+                INK,
+                &format!("{:.0}%", value.abs()),
+            );
+        }
+        text(&mut s, centre, bottom + 20.0, "middle", INK, label);
+    }
+    for (x, fill, label) in [
+        (500.0, MODEL, "Spikes intact"),
+        (615.0, TARGET, "Spikes blocked"),
+    ] {
+        let _ = writeln!(
+            s,
+            r#"<rect x="{x}" y="52" width="12" height="12" rx="2" fill="{fill}"/>"#
+        );
+        text(&mut s, x + 18.0, 62.0, "start", INK, label);
+    }
+
+    // Windows of the apical rule, sharing one y scale.
+    let peak = separation
+        .iter()
+        .chain(lag)
+        .fold(0.0, |m: f64, p| m.max(p.1));
+    let y_max = (peak / 10.0).ceil().max(1.0) * 10.0;
+    let (top, bottom) = (410.0, 580.0);
+    let py = |y: f64| scale(y, (0.0, y_max), (bottom, top));
+    let panels = [
+        (
+            "Apical pair: effect of distance",
+            "Distance between synapses (µm)",
+            separation,
+            LEFT,
+        ),
+        (
+            "Apical pair: effect of timing",
+            "Delay between inputs (ms)",
+            lag,
+            LEFT + 350.0,
+        ),
+    ];
+    for (title, axis, points, x0) in panels {
+        let xs = (x0, x0 + 310.0);
+        let range = (points[0].0, points[points.len() - 1].0);
+        text(&mut s, x0, 388.0, "start", INK, title);
+        for i in 0..=2 {
+            let y = y_max * i as f64 / 2.0;
+            line(
+                &mut s,
+                (xs.0, py(y)),
+                (xs.1, py(y)),
+                if i == 0 { AXIS } else { GRID },
+            );
+            if x0 == LEFT {
+                text(
+                    &mut s,
+                    x0 - 8.0,
+                    py(y) + 4.0,
+                    "end",
+                    MUTED,
+                    &format!("{y:.0}%"),
+                );
+            }
+        }
+        for i in 0..=4 {
+            let x = range.0 + (range.1 - range.0) * i as f64 / 4.0;
+            text(
+                &mut s,
+                scale(x, range, xs),
+                bottom + 18.0,
+                "middle",
+                MUTED,
+                &format!("{x:.0}"),
+            );
+        }
+        text(
+            &mut s,
+            (xs.0 + xs.1) / 2.0,
+            bottom + 42.0,
+            "middle",
+            MUTED,
+            axis,
+        );
+        let d = path(points.iter().map(|&(x, y)| (scale(x, range, xs), py(y))));
+        let _ = writeln!(
+            s,
+            r#"<path d="{d}" fill="none" stroke="{MODEL}" stroke-width="2" stroke-linejoin="round"/>"#
+        );
+    }
     s.push_str("</svg>\n");
     s
 }

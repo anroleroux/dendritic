@@ -1,5 +1,5 @@
-# Spike-timing experiment: one synapse on the basal dendrite of one neuron.
-# Units: ms, mV, pF, nS, pA.
+# One neuron with a different learning rule on each dendrite.
+# Units: ms, mV, pF, nS, pA, um.
 
 [neuron]
 e_leak = -70.0
@@ -24,12 +24,22 @@ weight_max = 5.0
 e_reversal = 0.0
 tau_decay  = 3.0
 
+# Basal rule: input paired with the neuron's own spikes (STDP).
 # Traces rise and then decay, so the curve passes continuously through zero.
 # Each amplitude is the largest fractional change (of the initial weight) that
 # one pre/post pair can cause.
-[plasticity]
+[basal_plasticity]
 ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
 ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+
+# Apical rule: input paired with input to neighbouring synapses. Spikes play no part.
+# Two inputs at the same place and time strengthen both synapses by `amplitude`
+# (a fraction of the initial weight). The effect falls linearly to zero at
+# `reach` and exponentially with the time between the inputs.
+[apical_plasticity]
+amplitude = 0.005        # chosen so a cluster changes about as much as the basal synapse
+reach     = 20.0         # Wright et al. 2025 relate coactivity within 20 um to spine growth
+tau       = 20.0         # assumption: we found no published time window
 
 [protocol]
 dt            = 0.1
@@ -40,3 +50,14 @@ offset_max    = 80.0
 offset_step   = 2.0
 pulse_current = 3000.0   # somatic current pulse that evokes the spike
 pulse_width   = 2.0
+
+# Uses the pairings, period and current pulse from [protocol].
+[coactivity]
+cluster         = [50.0, 55.0, 60.0]   # apical synapse positions
+isolated        = 150.0
+input_lead      = 5.0     # all inputs arrive this long before the pulse
+separation_max  = 40.0    # sweep: two synchronous synapses, varying distance
+separation_step = 2.0
+lag_max         = 100.0   # sweep: two synapses lag_separation apart, varying delay
+lag_step        = 5.0
+lag_separation  = 5.0

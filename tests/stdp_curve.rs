@@ -4,7 +4,7 @@ use dendritic::{
     stdp,
 };
 
-const CONFIG: &str = include_str!("../configs/stdp.toml");
+const CONFIG: &str = include_str!("../configs/single_neuron.toml");
 
 fn config() -> Config {
     Config::parse(CONFIG).unwrap()
@@ -108,6 +108,8 @@ fn bad_configs_are_rejected() {
         ("dt            = 0.1", "dt = 0.0"),
         ("weight     = 1.0", "wieght = 1.0"),
         ("period        = 1000.0", "period = 100.0"),
+        ("reach     = 20.0", "reach = 0.0"),
+        ("[50.0, 55.0, 60.0]", "[50.0]"),
     ] {
         assert!(CONFIG.contains(from));
         assert!(

@@ -60,6 +60,17 @@ pub struct Neuron {
     since_spike: f64,
 }
 
+impl NeuronParams {
+    /// The same membrane with its spike mechanism removed.
+    pub fn without_spikes(&self) -> Self {
+        NeuronParams {
+            v_threshold: f64::INFINITY,
+            v_detect: f64::INFINITY,
+            ..self.clone()
+        }
+    }
+}
+
 impl Neuron {
     pub fn at_rest(p: &NeuronParams) -> Self {
         Neuron {

@@ -1,7 +1,11 @@
 use serde::Deserialize;
 
 use crate::{
-    neuron::NeuronParams, stdp::Protocol, synapse::PlasticityParams, synapse::SynapseParams,
+    apical::ApicalPlasticityParams,
+    coactivity::CoactivityProtocol,
+    neuron::NeuronParams,
+    stdp::Protocol,
+    synapse::{BasalPlasticityParams, SynapseParams},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -9,8 +13,10 @@ use crate::{
 pub struct Config {
     pub neuron: NeuronParams,
     pub synapse: SynapseParams,
-    pub plasticity: PlasticityParams,
+    pub basal_plasticity: BasalPlasticityParams,
+    pub apical_plasticity: ApicalPlasticityParams,
     pub protocol: Protocol,
+    pub coactivity: CoactivityProtocol,
 }
 
 impl Config {
@@ -24,9 +30,10 @@ impl Config {
         let (n, s, l, p) = (
             &self.neuron,
             &self.synapse,
-            &self.plasticity,
+            &self.basal_plasticity,
             &self.protocol,
         );
+        let k = &self.coactivity;
         let positive = [
             ("neuron.soma.capacitance", n.soma.capacitance),
             ("neuron.basal.capacitance", n.basal.capacitance),
@@ -35,8 +42,12 @@ impl Config {
             ("neuron.tau_adapt", n.tau_adapt),
             ("synapse.weight", s.weight),
             ("synapse.tau_decay", s.tau_decay),
-            ("plasticity.ltp.tau_rise", l.ltp.tau_rise),
-            ("plasticity.ltd.tau_rise", l.ltd.tau_rise),
+            ("basal_plasticity.ltp.tau_rise", l.ltp.tau_rise),
+            ("basal_plasticity.ltd.tau_rise", l.ltd.tau_rise),
+            ("apical_plasticity.reach", self.apical_plasticity.reach),
+            ("apical_plasticity.tau", self.apical_plasticity.tau),
+            ("coactivity.separation_step", k.separation_step),
+            ("coactivity.lag_step", k.lag_step),
             ("protocol.dt", p.dt),
             ("protocol.offset_step", p.offset_step),
         ];
@@ -47,7 +58,9 @@ impl Config {
         }
         for (name, t) in [("ltp", &l.ltp), ("ltd", &l.ltd)] {
             if t.tau_decay <= t.tau_rise {
-                return Err(format!("plasticity.{name}: tau_decay must exceed tau_rise"));
+                return Err(format!(
+                    "basal_plasticity.{name}: tau_decay must exceed tau_rise"
+                ));
             }
         }
         if s.weight > s.weight_max {
@@ -61,6 +74,12 @@ impl Config {
         }
         if p.offset_min > p.offset_max {
             return Err("protocol.offset_min exceeds protocol.offset_max".into());
+        }
+        if k.cluster.len() < 2 {
+            return Err("coactivity.cluster needs at least two synapses".into());
+        }
+        if k.input_lead.abs().max(k.lag_max) + 20.0 > p.period / 2.0 {
+            return Err("protocol.period is too short for the coactivity timings".into());
         }
         // The spike is evoked mid-period; leave room for latency on either side.
         if p.offset_min.abs().max(p.offset_max.abs()) + 20.0 > p.period / 2.0 {

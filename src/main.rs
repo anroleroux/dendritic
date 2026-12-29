@@ -1,6 +1,6 @@
 use std::{error::Error, fmt::Write, fs, path::Path};
 
-use dendritic::{config::Config, plot, stdp};
+use dendritic::{coactivity, config::Config, plot, stdp};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,6 +27,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(out)?;
     fs::write(out.join("stdp.csv"), csv)?;
     fs::write(out.join("stdp.svg"), svg)?;
-    println!("{} offsets, results in {}", points.len(), out.display());
+
+    let intact = coactivity::run_compartments(&config, false);
+    let blocked = coactivity::run_compartments(&config, true);
+    let mut csv = String::from("spikes,basal_pct,apical_cluster_pct,apical_isolated_pct\n");
+    for (name, o) in [("intact", &intact), ("blocked", &blocked)] {
+        writeln!(
+            csv,
+            "{name},{:.3},{:.3},{:.3}",
+            o.basal, o.apical_cluster, o.apical_isolated
+        )?;
+    }
+    fs::write(out.join("compartments.csv"), csv)?;
+
+    let separation = coactivity::separation_curve(&config);
+    let lag = coactivity::lag_curve(&config);
+    for (file, column, curve) in [
+        ("apical_distance.csv", "separation_um", &separation),
+        ("apical_timing.csv", "lag_ms", &lag),
+    ] {
+        let mut csv = format!("{column},change_pct\n");
+        for (x, y) in curve {
+            writeln!(csv, "{x:.3},{y:.3}")?;
+        }
+        fs::write(out.join(file), csv)?;
+    }
+    let svg = plot::compartments_svg(&intact, &blocked, &separation, &lag);
+    fs::write(out.join("compartments.svg"), svg)?;
+    println!("results in {}", out.display());
     Ok(())
 }
