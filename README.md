@@ -9,10 +9,38 @@ Komiyama ([Science 2025](https://www.science.org/doi/10.1126/science.ads4706)):
   spike weakens the synapse slightly.
 - **Apical:** input paired with input to nearby synapses, regardless of spikes.
 
-So far this is one neuron, run through two experiments:
+## Network
+
+A 2D sheet of 2,000 neurons, about 230,000 synapses, and a bar of input that
+sweeps across it:
 
 ```bash
-cargo run --release -- configs/single_neuron.toml out
+cargo run --release -- network configs/network_2d.toml site
+cp web/index.html site/
+python3 -m http.server -d site
+```
+
+Then open http://localhost:8000. CI does the same on every push and, on `main`,
+publishes the result to GitHub Pages.
+
+`configs/network_2d.toml` sets the sheet size, the share of inhibitory neurons,
+who connects to whom and how far, external input, learning, balancing, and what
+is recorded. Neurons run in parallel for as long as the shortest transmission
+delay, then exchange spikes. The seed fixes the result, whatever the number of threads.
+
+**What it learns.** After 30 simulated seconds, connections pointing against the
+bar's motion are clearly weaker than those pointing along it. Reversing the bar
+reverses this, and without a bar there is no preference; `cargo test` checks both.
+
+**Balancing is an assumption.** Excitatory weights are scaled to hold each neuron
+near a target rate, and a neuron's apical weights share a budget, so some shrink
+as others grow. The paper below argues against upscaling in silenced neurons, so
+treat this as an engineering choice.
+
+## Single neuron
+
+```bash
+cargo run --release -- single configs/single_neuron.toml out
 ```
 
 | Output | Shows |
@@ -21,7 +49,7 @@ cargo run --release -- configs/single_neuron.toml out
 | `compartments.svg`, `compartments.csv` | Both dendrites with spikes intact and blocked |
 | `apical_distance.csv`, `apical_timing.csv` | Reach of the apical rule in space and time |
 
-## Experiments
+### Experiments
 
 Each synapse's current (EPSC) is measured with the soma clamped, before and
 after sixty repetitions at one per second.
@@ -33,7 +61,7 @@ after sixty repetitions at one per second.
    synapse receive input together just before the pulse, first normally and then
    with the neuron's spike mechanism removed.
 
-## What this does and does not show
+### What this does and does not show
 
 The learning rules are written in, with parameters chosen to match published
 results. The experiments show that the neuron, synapses, timing and measurement

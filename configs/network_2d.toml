@@ -1,0 +1,143 @@
+# A 2D sheet of 2,000 neurons watching a bar sweep to the right.
+# Units: ms, mV, pF, nS, pA, um unless noted. Distances on the sheet are in sites.
+
+[simulation]
+dt       = 0.1
+duration = 30.0          # seconds
+seed     = 1
+
+[topology]
+width  = 50
+height = 40
+inhibitory_fraction = 0.2
+apical_length  = 400.0   # um over which apical synapses are scattered
+delay_base     = 1.0
+delay_per_site = 0.1
+
+[neuron.excitatory]
+e_leak = -70.0
+soma   = { capacitance = 100.0, g_leak = 6.0 }
+basal  = { capacitance = 50.0, g_leak = 3.0, g_soma = 20.0 }
+apical = { capacitance = 50.0, g_leak = 3.0, g_soma = 10.0 }
+v_threshold  = -50.0
+slope_factor = 2.0
+v_detect     = -30.0
+v_peak       = 20.0
+v_reset      = -62.0
+spike_width  = 1.0
+refractory   = 4.0
+adapt_g      = 2.0
+adapt_jump   = 60.0
+tau_adapt    = 100.0
+
+# Fast-spiking: smaller, recovers sooner and does not adapt.
+[neuron.inhibitory]
+e_leak = -70.0
+soma   = { capacitance = 60.0, g_leak = 6.0 }
+basal  = { capacitance = 30.0, g_leak = 2.0, g_soma = 20.0 }
+apical = { capacitance = 30.0, g_leak = 2.0, g_soma = 10.0 }
+v_threshold  = -50.0
+slope_factor = 1.0
+v_detect     = -35.0
+v_peak       = 20.0
+v_reset      = -65.0
+spike_width  = 0.5
+refractory   = 2.0
+adapt_g      = 0.0
+adapt_jump   = 0.0
+tau_adapt    = 100.0
+
+[synapse]
+e_excitatory   = 0.0
+e_inhibitory   = -75.0
+tau_excitatory = 3.0
+tau_inhibitory = 8.0
+max_growth     = 5.0
+
+# Both rules are the ones tested in configs/single_neuron.toml.
+[basal_plasticity]
+ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
+ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+input_cost = 0.00025
+
+[apical_plasticity]
+amplitude = 0.005
+reach     = 20.0
+tau       = 20.0
+
+[homeostasis]
+enabled     = true
+target_rate = 5.0        # Hz
+gain        = 0.02       # per interval
+interval    = 1.0        # seconds
+tau_rate    = 5.0        # seconds
+
+[[connection]]
+from = "excitatory"
+to   = "excitatory"
+site = "basal"
+max_distance = 8.0
+inputs  = 60
+weight  = 0.5
+plastic = true
+
+[[connection]]
+from = "excitatory"
+to   = "excitatory"
+site = "apical"
+max_distance = 16.0
+inputs  = 40
+weight  = 0.5
+plastic = true
+
+[[connection]]
+from = "excitatory"
+to   = "inhibitory"
+site = "basal"
+max_distance = 8.0
+inputs = 60
+weight = 0.6
+
+[[connection]]
+from = "inhibitory"
+to   = "excitatory"
+site = "soma"
+max_distance = 8.0
+inputs = 25
+weight = 2.0
+
+[[connection]]
+from = "inhibitory"
+to   = "inhibitory"
+site = "soma"
+max_distance = 8.0
+inputs = 15
+weight = 2.0
+
+# Constant random background. The network is sensitive to these: at 2800 and 1500
+# the inhibitory neurons keep each other firing and silence the rest.
+[[input]]
+to   = "excitatory"
+site = "basal"
+rate = 2500.0
+weight = 1.0
+
+[[input]]
+to   = "inhibitory"
+site = "basal"
+rate = 1200.0
+weight = 1.0
+
+# What the sheet sees
+[[input]]
+to   = "excitatory"
+site = "basal"
+rate = 3000.0
+weight = 1.0
+bar = { direction = "right", width = 4.0, speed = 200.0, period = 500.0 }
+
+[recording]
+windows = [[0.0, 3.0], [27.0, 30.0]]
+probes  = [[14, 20], [25, 20], [38, 20]]
+probe_interval = 0.5
+rate_bin = 100.0

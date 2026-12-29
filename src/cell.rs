@@ -1,10 +1,9 @@
 //! A neuron together with the synapses on its two dendrites.
 
 use crate::{
-    apical::ApicalDendrite,
     config::Config,
     neuron::{Input, Neuron},
-    synapse::Synapse,
+    plasticity::{ApicalRule, BasalRule, Synapse, Trace},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,16 +25,31 @@ pub struct Stimulus {
 pub struct Cell {
     pub neuron: Neuron,
     pub basal: Vec<Synapse>,
-    pub apical: ApicalDendrite,
+    /// Sorted by position.
+    pub apical: Vec<Synapse>,
+    basal_rule: BasalRule,
+    apical_rule: ApicalRule,
+    spike_trace: Trace,
+    basal_conductance: f64,
+    apical_conductance: f64,
+    now: f64,
 }
 
 impl Cell {
+    /// `apical_positions` must be in ascending order.
     pub fn new(c: &Config, basal_synapses: usize, apical_positions: &[f64]) -> Self {
-        let dt = c.protocol.dt;
+        assert!(apical_positions.is_sorted());
+        let synapse = |position| Synapse::new(c.synapse.weight, c.synapse.weight_max, position);
         Cell {
             neuron: Neuron::at_rest(&c.neuron),
-            basal: vec![Synapse::new(&c.synapse, &c.basal_plasticity, dt); basal_synapses],
-            apical: ApicalDendrite::new(&c.synapse, &c.apical_plasticity, apical_positions, dt),
+            basal: vec![synapse(0.0); basal_synapses],
+            apical: apical_positions.iter().copied().map(synapse).collect(),
+            basal_rule: BasalRule::new(&c.basal_plasticity),
+            apical_rule: ApicalRule::new(&c.apical_plasticity),
+            spike_trace: Trace::default(),
+            basal_conductance: 0.0,
+            apical_conductance: 0.0,
+            now: 0.0,
         }
     }
 
@@ -57,37 +71,39 @@ impl Cell {
             .pulse_at
             .map(|t| to_step(t)..to_step(t + p.pulse_width));
 
+        let keep = (-p.dt / c.synapse.tau_decay).exp();
+        let start = self.now;
         let mut spikes = Vec::new();
         for step in 0..to_step(p.period) {
-            for &(_, i) in basal.iter().filter(|(at, _)| *at == step) {
-                self.basal[i].on_input(&c.synapse, &c.basal_plasticity);
+            let at = start + step as f64 * p.dt;
+            for &(_, i) in basal.iter().filter(|(due, _)| *due == step) {
+                self.basal_conductance += self.basal[i].weight;
+                self.basal_rule
+                    .on_input(&mut self.basal[i], &self.spike_trace, at);
             }
-            for &(_, i) in apical.iter().filter(|(at, _)| *at == step) {
-                self.apical.on_input(i, &c.synapse, &c.apical_plasticity);
+            for &(_, i) in apical.iter().filter(|(due, _)| *due == step) {
+                self.apical_conductance += self.apical[i].weight;
+                self.apical_rule.on_input(&mut self.apical, i, at);
             }
             let pulsing = pulse.as_ref().is_some_and(|r| r.contains(&step));
-            let (v_basal, v_apical) = (self.neuron.v_basal, self.neuron.v_apical);
+            let e = c.synapse.e_reversal;
             let input = Input {
                 soma: if pulsing { p.pulse_current } else { 0.0 },
-                basal: self
-                    .basal
-                    .iter()
-                    .map(|s| s.current(&c.synapse, v_basal))
-                    .sum(),
-                apical: self.apical.current(&c.synapse, v_apical),
+                basal: self.basal_conductance * (e - self.neuron.v_basal),
+                apical: self.apical_conductance * (e - self.neuron.v_apical),
             };
             let fired = self.neuron.step(&c.neuron, input, p.dt);
-            self.basal.iter_mut().for_each(Synapse::decay);
-            self.apical.decay();
-            let now = (step + 1) as f64 * p.dt;
+            self.basal_conductance *= keep;
+            self.apical_conductance *= keep;
+            let elapsed = (step + 1) as f64 * p.dt;
             if fired {
-                for s in &mut self.basal {
-                    s.on_spike(&c.synapse, &c.basal_plasticity);
-                }
-                spikes.push(now);
+                self.basal_rule
+                    .on_spike(&mut self.basal, &mut self.spike_trace, start + elapsed);
+                spikes.push(elapsed);
             }
-            observe(now, self.neuron.v_soma);
+            observe(elapsed, self.neuron.v_soma);
         }
+        self.now = start + p.period;
         spikes
     }
 }

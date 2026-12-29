@@ -61,6 +61,24 @@ pub struct Neuron {
 }
 
 impl NeuronParams {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("soma.capacitance", self.soma.capacitance),
+            ("basal.capacitance", self.basal.capacitance),
+            ("apical.capacitance", self.apical.capacitance),
+            ("slope_factor", self.slope_factor),
+            ("tau_adapt", self.tau_adapt),
+        ] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(format!("neuron.{name} must be positive, got {value}"));
+            }
+        }
+        if self.refractory < self.spike_width {
+            return Err("neuron.refractory must be at least neuron.spike_width".into());
+        }
+        Ok(())
+    }
+
     /// The same membrane with its spike mechanism removed.
     pub fn without_spikes(&self) -> Self {
         NeuronParams {

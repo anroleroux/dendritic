@@ -54,7 +54,7 @@ pub fn run_compartments(c: &Config, block_spikes: bool) -> Outcome {
     let spikes = (0..c.protocol.pairings)
         .map(|_| cell.run_period(&c, &stimulus, |_, _| {}).len())
         .sum();
-    let apical = |i| epsc_change_pct(&c, Dendrite::Apical, cell.apical.weight(i));
+    let apical = |i: usize| epsc_change_pct(&c, Dendrite::Apical, cell.apical[i].weight);
     Outcome {
         basal: epsc_change_pct(&c, Dendrite::Basal, cell.basal[0].weight),
         apical_cluster: (0..cluster).map(apical).sum::<f64>() / cluster as f64,
@@ -75,7 +75,7 @@ pub fn run_pair(c: &Config, separation: f64, lag: f64) -> f64 {
     for _ in 0..c.protocol.pairings {
         cell.run_period(c, &stimulus, |_, _| {});
     }
-    epsc_change_pct(c, Dendrite::Apical, cell.apical.weight(0))
+    epsc_change_pct(c, Dendrite::Apical, cell.apical[0].weight)
 }
 
 /// (separation in um, change in percent) for synchronous pairs.

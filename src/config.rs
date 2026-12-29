@@ -1,12 +1,21 @@
 use serde::Deserialize;
 
 use crate::{
-    apical::ApicalPlasticityParams,
     coactivity::CoactivityProtocol,
     neuron::NeuronParams,
+    plasticity::{ApicalPlasticityParams, BasalPlasticityParams},
     stdp::Protocol,
-    synapse::{BasalPlasticityParams, SynapseParams},
 };
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SynapseParams {
+    /// Initial peak conductance.
+    pub weight: f64,
+    pub weight_max: f64,
+    pub e_reversal: f64,
+    pub tau_decay: f64,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,25 +36,14 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
-        let (n, s, l, p) = (
-            &self.neuron,
-            &self.synapse,
-            &self.basal_plasticity,
-            &self.protocol,
-        );
+        self.neuron.validate()?;
+        self.basal_plasticity.validate()?;
+        self.apical_plasticity.validate()?;
+        let (s, p) = (&self.synapse, &self.protocol);
         let k = &self.coactivity;
         let positive = [
-            ("neuron.soma.capacitance", n.soma.capacitance),
-            ("neuron.basal.capacitance", n.basal.capacitance),
-            ("neuron.apical.capacitance", n.apical.capacitance),
-            ("neuron.slope_factor", n.slope_factor),
-            ("neuron.tau_adapt", n.tau_adapt),
             ("synapse.weight", s.weight),
             ("synapse.tau_decay", s.tau_decay),
-            ("basal_plasticity.ltp.tau_rise", l.ltp.tau_rise),
-            ("basal_plasticity.ltd.tau_rise", l.ltd.tau_rise),
-            ("apical_plasticity.reach", self.apical_plasticity.reach),
-            ("apical_plasticity.tau", self.apical_plasticity.tau),
             ("coactivity.separation_step", k.separation_step),
             ("coactivity.lag_step", k.lag_step),
             ("protocol.dt", p.dt),
@@ -56,21 +54,8 @@ impl Config {
                 return Err(format!("{name} must be positive, got {value}"));
             }
         }
-        for (name, t) in [("ltp", &l.ltp), ("ltd", &l.ltd)] {
-            if t.tau_decay <= t.tau_rise {
-                return Err(format!(
-                    "basal_plasticity.{name}: tau_decay must exceed tau_rise"
-                ));
-            }
-        }
-        if !(l.input_cost.is_finite() && l.input_cost >= 0.0) {
-            return Err("basal_plasticity.input_cost must not be negative".into());
-        }
         if s.weight > s.weight_max {
             return Err("synapse.weight exceeds synapse.weight_max".into());
-        }
-        if n.refractory < n.spike_width {
-            return Err("neuron.refractory must be at least neuron.spike_width".into());
         }
         if p.pairings == 0 {
             return Err("protocol.pairings must be at least 1".into());
@@ -80,6 +65,9 @@ impl Config {
         }
         if k.cluster.len() < 2 {
             return Err("coactivity.cluster needs at least two synapses".into());
+        }
+        if !k.cluster.is_sorted() || k.cluster.last() > Some(&k.isolated) {
+            return Err("coactivity: list cluster positions in order, before isolated".into());
         }
         if k.input_lead.abs().max(k.lag_max) + 20.0 > p.period / 2.0 {
             return Err("protocol.period is too short for the coactivity timings".into());

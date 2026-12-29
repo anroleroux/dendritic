@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Dendritic network recording</title>
+<meta name="claude:search" content="Playback of a simulated 2D sheet of spiking neurons. Play, pause and scrub through the start and end of the run, watch spikes flash as a bar sweeps across, inspect the soma, basal and apical potentials of a neuron, and see which connections strengthened. Violet and orange dots on a lilac page. A brain simulation or neural network viewer.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#ece4f7,#120c1c);--card:light-dark(#ffffff,#1c1429);--ink:light-dark(#22143a,#f1eafb);
+  --soft:light-dark(#62557a,#b0a3c6);--grid:light-dark(#e6deef,#33274a);--rest:light-dark(#d9cfe8,#3a2d53);
+  --exc:light-dark(#6a4ce2,#9887ef);--inh:light-dark(#f47230,#e76624);--api:light-dark(#00b894,#00a888);
+  --bar:light-dark(#fff0a8,#4d4426)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:28px max(16px,3vw) 48px}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.05;margin:0 0 8px;font-weight:700;text-wrap:balance}
+h2{font-size:19px;line-height:1.25;margin:0 0 2px}
+p{margin:0;max-width:68ch}.soft{color:var(--soft);font-size:14px}
+.row{display:grid;gap:16px;margin-top:20px;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+section{background:var(--card);border-radius:14px;padding:18px}
+canvas,svg{display:block;width:100%}svg{overflow:visible}
+#potentials,#rates{height:210px;margin-top:10px}#learned{height:330px;margin-top:14px;flex:1 0 330px}#learning{display:flex;flex-direction:column}
+#sheet{margin-top:12px}
+.keys{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:8px}
+.keys i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px}
+.keys .wide{border-radius:2px}.keys b{font-weight:500;font-variant-numeric:tabular-nums}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
+button,select{font:500 16px Figtree,system-ui,sans-serif;height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--grid);background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed=true],#play{background:var(--ink);color:var(--card);border-color:var(--ink)}#play{width:84px}
+:focus-visible{outline:3px solid var(--inh);outline-offset:2px}
+.scrub{display:flex;flex:1 1 230px;align-items:center;gap:8px}
+input[type=range]{flex:1;height:44px;accent-color:var(--exc);margin:0}
+#time{white-space:nowrap;font-variant-numeric:tabular-nums;width:64px;text-align:right}
+text{fill:var(--soft);font-size:13px}.line{fill:none;stroke-width:2;stroke-linejoin:round}
+.head{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}
+details{margin-top:12px;font-size:14px}summary{cursor:pointer;min-height:32px}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:3px 18px 3px 0;text-align:left;font-weight:400}
+@media(max-width:820px){.row{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Loading the recording…</h1>
+  <p id="summary"></p>
+  <div class="row">
+    <section>
+      <h2>Spikes across the sheet</h2>
+      <p class="soft">Each dot is a neuron. It flashes when it fires.</p>
+      <canvas id="sheet" role="img" aria-label="Animated sheet of neurons"></canvas>
+      <div class="keys"><span><i style="background:var(--exc)"></i>Excitatory</span><span><i style="background:var(--inh)"></i>Inhibitory</span><span id="barkey" hidden><i class="wide" style="background:var(--bar)"></i>Bar</span></div>
+      <div class="controls">
+        <button id="play">Play</button>
+        <span id="windows" class="controls" style="margin:0"></span>
+        <select id="speed" aria-label="Playback speed"><option value="0.02">1/50 speed</option><option value="0.1" selected>1/10 speed</option><option value="0.3">1/3 speed</option><option value="1">Real time</option></select>
+        <span class="scrub"><input id="scrub" type="range" min="0" value="0" step="1" aria-label="Time in this stretch"><span id="time"></span></span>
+      </div>
+    </section>
+    <section id="learning">
+      <h2>What the connections learned</h2>
+      <p class="soft">Average change in strength over the run, by where the receiving neuron sits relative to the sending one.</p>
+      <svg id="learned" role="img" aria-label="Bar chart of learned change by horizontal offset"></svg>
+      <details><summary>Show as a table</summary><table id="table"><tr><th>Columns to the right</th><th>Change</th></tr></table></details>
+    </section>
+  </div>
+  <div class="row">
+    <section>
+      <div class="head"><div><h2>Potentials inside one neuron</h2><p class="soft">Millivolts. Click the chart to jump to that moment.</p></div>
+      <select id="probe" aria-label="Neuron"></select></div>
+      <svg id="potentials" role="img" aria-label="Soma, basal and apical potentials"></svg>
+      <div class="keys" id="values"></div>
+    </section>
+    <section>
+      <h2>Average firing over the run</h2>
+      <p class="soft" id="ratenote"></p>
+      <svg id="rates" role="img" aria-label="Population firing rates"></svg>
+      <div class="keys" id="ratekeys"></div>
+    </section>
+  </div>
+</main>
+<script>
+{
+const $ = id => document.getElementById(id);
+const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+const signed = x => (x > 0 ? '+' : '') + x.toFixed(1) + '%';
+const NS = 'http://www.w3.org/2000/svg';
+const GLOW_MS = 25;
+
+// Add an SVG element. Text goes through textContent, never markup.
+function add(svg, tag, attrs, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  svg.append(e);
+  return e;
+}
+const pathOf = points => points.map(([x, y], i) => (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1)).join('');
+
+function start(run) {
+  const {width, height, bar} = run;
+  const inhibitory = new Uint8Array(width * height);
+  for (const i of run.inhibitory) inhibitory[i] = 1;
+  let part = run.windows.length - 1, time = 0, playing = false, last = 0;
+  const current = () => run.windows[part];
+  const length = () => (current().end_s - current().start_s) * 1000;
+
+  // Headline: only claim learning if the recording shows it.
+  const side = keep => mean(run.learned.filter(([o]) => keep(o)).map(([, v]) => v));
+  const right = side(o => o >= 1 && o <= 4), left = side(o => o <= -1 && o >= -4);
+  const ahead = bar && (bar.moves_right ? right : left), behind = bar && (bar.moves_right ? left : right);
+  const learned = bar && ahead - behind > 3;
+  $('title').textContent = learned ? 'The network learned which way the bar moves' : 'Recording of the network';
+  $('summary').textContent = `${(width * height).toLocaleString('en')} neurons and ${run.synapses.toLocaleString('en')} synapses, simulated for ${run.duration_s} seconds. ` +
+    (learned ? `A bar keeps sweeping ${bar.moves_right ? 'right' : 'left'}. Nearby connections pointing the same way changed by ${signed(ahead)} on average; those pointing against it changed by ${signed(behind)}.` : '');
+
+  const sheet = $('sheet'), ctx = sheet.getContext('2d');
+  // Index of the first spike at or after t; spikes are in time order.
+  function firstSpike(t) {
+    const s = current().spike_ms;
+    let a = 0, b = s.length;
+    while (a < b) { const m = (a + b) >> 1; if (s[m] < t) a = m + 1; else b = m; }
+    return a;
+  }
+  function drawSheet() {
+    const cell = sheet.clientWidth / width, dpr = devicePixelRatio || 1;
+    const w = Math.round(sheet.clientWidth * dpr), h = Math.round(cell * height * dpr);
+    if (sheet.width !== w || sheet.height !== h) { sheet.width = w; sheet.height = h; sheet.style.height = cell * height + 'px'; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (bar) {
+      const moved = ((current().start_s * 1000 + time) % bar.period_ms) * bar.speed / 1000;
+      const x = bar.moves_right ? moved - bar.width : width - moved;
+      ctx.fillStyle = colours.bar;
+      ctx.fillRect(x * cell, 0, bar.width * cell, height * cell);
+    }
+    const dot = (i, r, colour) => {
+      ctx.fillStyle = colour;
+      ctx.beginPath();
+      ctx.arc((i % width + .5) * cell, (Math.floor(i / width) + .5) * cell, r * cell, 0, 7);
+      ctx.fill();
+    };
+    for (let i = 0; i < width * height; i++) dot(i, .17, colours.rest);
+    const {spike_ms, spike_neuron} = current();
+    for (let k = firstSpike(time - GLOW_MS); k < spike_ms.length && spike_ms[k] <= time; k++) {
+      const fresh = 1 - (time - spike_ms[k]) / GLOW_MS, i = spike_neuron[k];
+      ctx.globalAlpha = .25 + .75 * fresh;
+      dot(i, .2 + .28 * fresh, inhibitory[i] ? colours.inh : colours.exc);
+    }
+    ctx.globalAlpha = 1;
+    const p = current().probes[$('probe').value];
+    if (p) {
+      ctx.strokeStyle = colours.ink; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc((p.neuron % width + .5) * cell, (Math.floor(p.neuron / width) + .5) * cell, .75 * cell, 0, 7);
+      ctx.stroke();
+    }
+  }
+  // Canvas needs resolved colours, so read them from a styled element.
+  let colours = {};
+  function readColours() {
+    const e = document.createElement('i');
+    document.body.append(e);
+    for (const name of ['exc', 'inh', 'rest', 'bar', 'ink']) {
+      e.style.color = `var(--${name})`;
+      colours[name] = getComputedStyle(e).color;
+    }
+    e.remove();
+  }
+
+  // Potentials: one stretch of SPAN ms at a time, with a playhead.
+  const SPAN = bar ? bar.period_ms : 500, LINES = [['soma', 'Soma', 'ink'], ['basal', 'Basal dendrite', 'exc'], ['apical', 'Apical dendrite', 'api']];
+  const values = LINES.map(([, label, colour]) => {
+    const span = document.createElement('span'), dot = document.createElement('i'), b = document.createElement('b');
+    dot.className = 'wide'; dot.style.background = `var(--${colour})`;
+    span.append(dot, label + ' ', b); $('values').append(span);
+    return b;
+  });
+  let page = '', head = null;
+  const px = t => 34 + (t % SPAN) / SPAN * ($('potentials').clientWidth - 40);
+  function drawPotentials(force) {
+    const svg = $('potentials'), p = current().probes[$('probe').value], dt = run.probe_interval_ms;
+    if (!p) return;
+    const first = Math.min(Math.floor(time / SPAN), Math.ceil(length() / SPAN) - 1) * SPAN;
+    const key = [part, first, $('probe').value].join();
+    if (force || key !== page) {
+      page = key;
+      svg.replaceChildren();
+      const w = svg.clientWidth, y = v => 6 + (25 - v) / 105 * 170;
+      for (const v of [0, -40, -80]) {
+        add(svg, 'line', {x1: 34, x2: w - 6, y1: y(v), y2: y(v), stroke: 'var(--grid)'});
+        add(svg, 'text', {x: 28, y: y(v) + 4, 'text-anchor': 'end'}, v);
+      }
+      const n = w < 420 ? 2 : 5;
+      for (let k = 0; k <= n; k++) add(svg, 'text', {x: 34 + k / n * (w - 40), y: 204, 'text-anchor': k === n ? 'end' : k ? 'middle' : 'start'}, Math.round(first + k / n * SPAN) + (k === n ? ' ms' : ''));
+      const from = Math.round(first / dt), count = Math.round(SPAN / dt);
+      for (const [name, , colour] of [...LINES].reverse()) {
+        const d = pathOf(p[name].slice(from, from + count).map((v, k) => [34 + k / count * (w - 40), y(v)]));
+        add(svg, 'path', {d, class: 'line', stroke: `var(--${colour})`, style: 'stroke-width:1.6'});
+      }
+      head = add(svg, 'line', {y1: 0, y2: 182, stroke: 'var(--inh)', 'stroke-width': 2});
+    }
+    const x = time - first >= SPAN ? svg.clientWidth - 6 : px(time);
+    head.setAttribute('x1', x); head.setAttribute('x2', x);
+    const k = Math.min(Math.round(time / dt), p.soma.length - 1);
+    LINES.forEach(([name], n) => values[n].textContent = p[name][k].toFixed(1));
+  }
+
+  function drawLearned() {
+    const svg = $('learned'), w = svg.clientWidth, h = svg.clientHeight, data = run.learned;
+    svg.replaceChildren();
+    const top = Math.max(5, ...data.map(d => d[1])), low = Math.min(-5, ...data.map(d => d[1]));
+    const y = v => 14 + (top - v) / (top - low) * (h - 70), step = (w - 44) / data.length;
+    const every = Math.max(5, Math.ceil((top - low) / 25) * 5);
+    for (let v = Math.ceil(low / every) * every; v <= top; v += every) {
+      add(svg, 'line', {x1: 44, x2: w, y1: y(v), y2: y(v), stroke: v ? 'var(--grid)' : 'var(--soft)'});
+      add(svg, 'text', {x: 38, y: y(v) + 4, 'text-anchor': 'end'}, v + '%');
+    }
+    data.forEach(([o, v], i) => {
+      const x = 44 + i * step;
+      add(svg, 'rect', {x: x + 1, width: Math.max(1, step - 2), y: Math.min(y(0), y(v)), height: Math.abs(y(v) - y(0)), rx: 2, fill: 'var(--exc)'});
+      const hit = add(svg, 'rect', {x, width: step, y: 14, height: h - 56, fill: 'transparent'});
+      add(hit, 'title', {}, `${Math.abs(o)} columns ${o < 0 ? 'left' : 'right'}: ${signed(v)}`);
+      const n = data.length > 21 ? 5 : w < 420 ? 4 : 2;
+      if (o % n === 0) add(svg, 'text', {x: x + step / 2, y: h - 36, 'text-anchor': 'middle'}, Math.abs(o));
+    });
+    add(svg, 'text', {x: 44, y: h - 14}, '← columns to the left');
+    add(svg, 'text', {x: w, y: h - 14, 'text-anchor': 'end'}, 'to the right →');
+  }
+
+  // Average each rate over whole sweeps, or the sweep rhythm hides the trend.
+  const per = Math.max(1, Math.round((bar ? bar.period_ms : 500) / run.rate_bin_ms));
+  const smooth = a => Array.from({length: Math.floor(a.length / per)}, (_, i) => mean(a.slice(i * per, (i + 1) * per)));
+  const RATES = [['Excitatory', 'exc', smooth(run.excitatory_hz)], ['Inhibitory', 'inh', smooth(run.inhibitory_hz)]];
+  $('ratenote').textContent = `Spikes per neuron per second, averaged over ${bar ? 'each sweep' : 'half a second'}.`;
+  for (const [label, colour, data] of RATES) {
+    const span = document.createElement('span'), dot = document.createElement('i'), b = document.createElement('b');
+    dot.className = 'wide'; dot.style.background = `var(--${colour})`; b.textContent = data.at(-1).toFixed(1) + ' at the end';
+    span.append(dot, label + ' ', b); $('ratekeys').append(span);
+  }
+  function drawRates() {
+    const svg = $('rates'), w = svg.clientWidth, top = Math.max(2, Math.ceil(Math.max(...RATES.flatMap(r => r[2])) / 2) * 2);
+    svg.replaceChildren();
+    const x = i => 30 + i / Math.max(1, RATES[0][2].length - 1) * (w - 36), y = v => 6 + (1 - v / top) * 170;
+    for (const v of [0, top / 2, top]) {
+      add(svg, 'line', {x1: 30, x2: w - 6, y1: y(v), y2: y(v), stroke: 'var(--grid)'});
+      add(svg, 'text', {x: 24, y: y(v) + 4, 'text-anchor': 'end'}, v);
+    }
+    for (let k = 0; k <= 3; k++) add(svg, 'text', {x: 30 + k / 3 * (w - 36), y: 204, 'text-anchor': k === 3 ? 'end' : k ? 'middle' : 'start'}, +(k / 3 * run.duration_s).toFixed(1) + (k === 3 ? ' s' : ''));
+    for (const [label, colour, data] of RATES) {
+      const line = add(svg, 'path', {d: pathOf(data.map((v, i) => [x(i), y(v)])), class: 'line', stroke: `var(--${colour})`});
+      add(line, 'title', {}, label);
+    }
+  }
+
+  function show(force) {
+    $('scrub').value = time;
+    $('time').textContent = Math.round(time) + ' ms';
+    drawSheet(); drawPotentials(force);
+  }
+  function frame(now) {
+    if (!playing) return;
+    time = (time + Math.min(now - last, 100) * $('speed').value) % length();
+    last = now;
+    show();
+    requestAnimationFrame(frame);
+  }
+  function setPlaying(on) {
+    playing = on;
+    $('play').textContent = on ? 'Pause' : 'Play';
+    if (on) { last = performance.now(); requestAnimationFrame(frame); }
+  }
+  function choose(i) {
+    part = i;
+    $('scrub').max = length();
+    time = Math.min(time, length());
+    [...$('windows').children].forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+    show(true);
+  }
+
+  run.windows.forEach((w, i) => {
+    const b = document.createElement('button');
+    b.textContent = `${w.start_s}–${w.end_s} s`;
+    b.onclick = () => choose(i);
+    $('windows').append(b);
+  });
+  (run.windows[0]?.probes ?? []).forEach((p, i) => {
+    const o = new Option(`Column ${p.neuron % width}, row ${Math.floor(p.neuron / width)} (${inhibitory[p.neuron] ? 'inhibitory' : 'excitatory'})`, i);
+    $('probe').add(o);
+  });
+  for (const [o, v] of run.learned) {
+    const r = $('table').insertRow();
+    r.insertCell().textContent = o; r.insertCell().textContent = signed(v);
+  }
+  $('barkey').hidden = !bar;
+  $('play').onclick = () => setPlaying(!playing);
+  $('probe').onchange = () => show(true);
+  $('scrub').oninput = e => { time = +e.target.value; show(); };
+  $('potentials').onclick = e => {
+    const box = $('potentials').getBoundingClientRect(), f = (e.clientX - box.left - 34) / (box.width - 40);
+    time = Math.min(length(), (Math.floor(time / SPAN) + Math.min(.999, Math.max(0, f))) * SPAN);
+    show();
+  };
+  const redraw = () => { readColours(); drawLearned(); drawRates(); if (run.windows.length) show(true); };
+  const themes = new MutationObserver(redraw), sizes = new ResizeObserver(redraw);
+  themes.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
+  readColours();
+  if (run.windows.length) {
+    time = Math.min(150, length());
+    choose(part);
+    setPlaying(!matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+  sizes.observe(document.querySelector('main'));
+}
+
+fetch('recording.json')
+  .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
+  .then(start)
+  .catch(e => { $('title').textContent = 'The recording did not load'; $('summary').textContent = String(e.message || e); });
+}
+</script>
+</body>
+</html>
