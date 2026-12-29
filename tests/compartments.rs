@@ -4,8 +4,9 @@ fn config() -> Config {
     Config::parse(include_str!("../configs/single_neuron.toml")).unwrap()
 }
 
-/// The paper's central result: without postsynaptic spikes basal synapses stop
-/// strengthening, while clustered apical synapses are unaffected.
+/// Without postsynaptic spikes basal synapses stop strengthening, while
+/// clustered apical synapses are unaffected. The paper reports the same
+/// direction, but basal potentiation there was reduced rather than abolished.
 #[test]
 fn blocking_spikes_abolishes_basal_but_not_apical_potentiation() {
     let c = config();

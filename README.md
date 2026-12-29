@@ -38,6 +38,19 @@ The learning rules are written in, with parameters chosen to match published
 results. The experiments show that the neuron, synapses, timing and measurement
 work together; they do not derive the rules from biology such as calcium dynamics.
 
-Values without a published source here: the apical time window (`tau`) and
-strength (`amplitude`). The apical rule only strengthens; it has no depression yet.
+Compared with the paper ([full text](https://pmc.ncbi.nlm.nih.gov/articles/PMC12906676/)):
+
+- **Blocking spikes.** Apical plasticity was unaffected, as here. Basal
+  strengthening was reduced and basal weakening doubled; here basal change is
+  simply zero, because the rule has no weakening for input without a spike.
+- **Spike timing.** The paper found that input coinciding with spikes predicts
+  basal strengthening, but saw no effect of their order, and notes its time
+  resolution may be too low to tell. The STDP curve comes from other work.
+- **Apical reach.** Coactivity between neighbours was raised within 20 um, and
+  the growth analysis used neighbours within 10 um. The linear falloff to 20 um
+  is our simplification.
+- **Apical time window and strength** (`tau`, `amplitude`) are assumptions.
+- **Apical weakening.** The paper found no activity pattern that predicts it, so
+  the apical rule only strengthens for now.
+
 Synapse position affects learning only, since each dendrite is one compartment.
