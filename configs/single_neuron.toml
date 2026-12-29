@@ -1,0 +1,68 @@
+# One neuron with a different learning rule on each dendrite.
+# Units: ms, mV, pF, nS, pA, um.
+
+[neuron]
+e_leak = -70.0
+soma   = { capacitance = 100.0, g_leak = 6.0 }
+basal  = { capacitance = 50.0, g_leak = 3.0, g_soma = 20.0 }
+apical = { capacitance = 50.0, g_leak = 3.0, g_soma = 10.0 }
+# Adaptive exponential spike mechanism (soma only)
+v_threshold    = -50.0
+slope_factor   = 2.0
+v_detect       = -30.0   # crossing this is a spike
+v_peak         = 20.0    # soma is held here for spike_width
+v_reset        = -62.0   # then here until the refractory period ends
+spike_width    = 1.0
+refractory     = 4.0     # total, including spike_width
+adapt_g        = 2.0
+adapt_jump     = 60.0
+tau_adapt      = 100.0
+
+[synapse]
+weight     = 1.0         # peak conductance
+weight_max = 5.0
+e_reversal = 0.0
+tau_decay  = 3.0
+
+# Basal rule: input paired with the neuron's own spikes (STDP).
+# Traces rise and then decay, so the curve passes continuously through zero.
+# Each amplitude is the largest fractional change (of the initial weight) that
+# one pre/post pair can cause.
+[basal_plasticity]
+ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
+ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+# Every input also costs this fraction of the initial weight, so input without a
+# spike weakens the synapse. Sixty inputs give -1.5%, close to where the right
+# tail of the target figure settles (about -1.4%). The paper gives no strength.
+input_cost = 0.00025
+
+# Apical rule: input paired with input to neighbouring synapses. Spikes play no part.
+# Two inputs at the same place and time strengthen both synapses by `amplitude`
+# (a fraction of the initial weight). The effect falls linearly to zero at
+# `reach` and exponentially with the time between the inputs.
+[apical_plasticity]
+amplitude = 0.005        # chosen so a cluster changes about as much as the basal synapse
+reach     = 20.0         # Wright et al. 2025: apical coactivity is raised within 20 um;
+                         # their growth analysis used neighbours within 10 um
+tau       = 20.0         # assumption: the paper's imaging could not resolve one
+
+[protocol]
+dt            = 0.1
+pairings      = 60
+period        = 1000.0
+offset_min    = -90.0
+offset_max    = 80.0
+offset_step   = 2.0
+pulse_current = 3000.0   # somatic current pulse that evokes the spike
+pulse_width   = 2.0
+
+# Uses the pairings, period and current pulse from [protocol].
+[coactivity]
+cluster         = [50.0, 55.0, 60.0]   # apical synapse positions
+isolated        = 150.0
+input_lead      = 5.0     # all inputs arrive this long before the pulse
+separation_max  = 40.0    # sweep: two synchronous synapses, varying distance
+separation_step = 2.0
+lag_max         = 100.0   # sweep: two synapses lag_separation apart, varying delay
+lag_step        = 5.0
+lag_separation  = 5.0

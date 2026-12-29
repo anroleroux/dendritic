@@ -1,0 +1,13 @@
+# Read by eye (about +/-2 points) off the solid fitted curve of the target STDP figure.
+# dt_ms = synaptic input time minus spike time, so negative means input came first.
+dt_ms,change_pct
+-32.7,2.4
+-25.0,5.0
+-16.6,11.7
+-9.8,24.0
+-4.4,43.0
+7.8,-35.7
+13.1,-21.9
+19.3,-11.2
+28.4,-4.3
+37.5,-2.0
