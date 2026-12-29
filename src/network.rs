@@ -8,14 +8,17 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::{
-    network_config::{Connection, Direction, Homeostasis, NetworkConfig, Population, Site},
+    network_config::{
+        Connection, Direction, Homeostasis, NetworkConfig, Population, Region, Sense, Site,
+    },
     neuron::{Input, Neuron, NeuronParams},
-    plasticity::{ApicalRule, BasalRule, Synapse, Trace},
+    plasticity::{ApicalRule, BasalRule, RewardRule, Synapse, Trace},
+    task::{Decision, Task},
 };
 
 /// SplitMix64: small, fast and identical on every platform.
 #[derive(Debug, Clone)]
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -27,7 +30,7 @@ impl Rng {
     }
 
     /// Uniform in [0, 1).
-    fn unit(&mut self) -> f64 {
+    pub(crate) fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
@@ -64,6 +67,7 @@ pub struct Link {
     pub target: u32,
     pub site: Site,
     pub plastic: bool,
+    pub rewarded: bool,
     delay_steps: u32,
 }
 
@@ -74,11 +78,12 @@ struct Unit {
     /// Soma, basal, apical.
     conductances: [Conductance; 3],
     spike_trace: Trace,
-    /// Plastic basal synapses, then plastic apical ones sorted by position,
-    /// then fixed ones.
+    /// Plastic basal synapses, then rewarded ones, then plastic apical ones
+    /// sorted by position, then fixed ones.
     synapses: Vec<Synapse>,
     links: Vec<Link>,
     basal_end: usize,
+    rewarded_end: usize,
     apical_end: usize,
     /// Synapses due to receive input, by step modulo its length.
     in_flight: Vec<Vec<u32>>,
@@ -104,6 +109,8 @@ pub struct Network {
     outgoing: Vec<Vec<(u32, u32, u32)>>,
     basal_rule: BasalRule,
     apical_rule: ApicalRule,
+    reward_rule: Option<RewardRule>,
+    task: Option<Task>,
     /// Steps within which no neuron can affect another.
     block: usize,
     step: usize,
@@ -136,6 +143,41 @@ pub struct BarRecord {
 }
 
 #[derive(Debug, Serialize)]
+pub struct RegionRecord {
+    pub name: String,
+    pub columns: [usize; 2],
+    pub rows: [usize; 2],
+}
+
+/// Mean change of the rewarded weights between two regions, in percent, at
+/// the start and after every `every` decisions.
+#[derive(Debug, Serialize)]
+pub struct Pathway {
+    pub from: String,
+    pub to: String,
+    pub change: Vec<f32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskRecord {
+    pub track: usize,
+    pub sense_ms: f64,
+    pub period_ms: f64,
+    pub rewarded: bool,
+    /// Regions that receive each sense, if the input names one.
+    pub sense_left: Option<String>,
+    pub sense_right: Option<String>,
+    pub step_left: String,
+    pub step_right: String,
+    pub decisions: Vec<Decision>,
+    pub pathway_every: usize,
+    pub pathways: Vec<Pathway>,
+}
+
+/// Decisions between samples of the pathway weights.
+const PATHWAY_EVERY: usize = 10;
+
+#[derive(Debug, Serialize)]
 pub struct Recording {
     pub width: usize,
     pub height: usize,
@@ -151,6 +193,8 @@ pub struct Recording {
     /// Mean change of plastic basal weights in percent, by how many columns
     /// the target lies to the right of the source.
     pub learned: Vec<(i32, f64)>,
+    pub regions: Vec<RegionRecord>,
+    pub task: Option<TaskRecord>,
 }
 
 fn site_index(site: Site) -> usize {
@@ -167,12 +211,14 @@ struct Shared<'a> {
     inhibitory: &'a [bool],
     basal_rule: &'a BasalRule,
     apical_rule: &'a ApicalRule,
+    reward_rule: Option<&'a RewardRule>,
     /// Fractions of the conductances left after one step.
     keep: Conductance,
 }
 
 /// One input source during one step.
-struct ExternalInput {
+struct ExternalInput<'a> {
+    region: Option<&'a Region>,
     to: Population,
     site: usize,
     weight: f64,
@@ -182,13 +228,19 @@ struct ExternalInput {
     columns: Option<std::ops::Range<f64>>,
 }
 
-fn external_inputs(config: &NetworkConfig, step: usize) -> Vec<ExternalInput> {
+fn external_inputs(
+    config: &NetworkConfig,
+    step: usize,
+    sensed: Option<Sense>,
+) -> Vec<ExternalInput<'_>> {
     let dt = config.simulation.dt;
     let now = step as f64 * dt;
     config
         .input
         .iter()
+        .filter(|input| input.when.is_none() || input.when == sensed)
         .map(|input| ExternalInput {
+            region: input.region.as_deref().and_then(|name| config.region(name)),
             to: input.to,
             site: site_index(input.site),
             weight: input.weight,
@@ -210,26 +262,29 @@ impl Unit {
     ) -> Self {
         let class = |l: &Link| match (l.plastic, l.site) {
             (true, Site::Basal) => 0,
-            (true, _) => 1,
-            (false, _) => 2,
+            _ if l.rewarded => 1,
+            (true, _) => 2,
+            (false, _) => 3,
         };
         incoming.sort_by(|(la, a), (lb, b)| {
             (class(la).cmp(&class(lb))).then(a.position.total_cmp(&b.position))
         });
         let basal_end = incoming.partition_point(|(l, _)| class(l) < 1);
-        let apical_end = incoming.partition_point(|(l, _)| class(l) < 2);
+        let rewarded_end = incoming.partition_point(|(l, _)| class(l) < 2);
+        let apical_end = incoming.partition_point(|(l, _)| class(l) < 3);
         let (links, synapses): (Vec<Link>, Vec<Synapse>) = incoming.into_iter().unzip();
         Unit {
             neuron,
             conductances: Default::default(),
             spike_trace: Trace::default(),
-            apical_budget: synapses[basal_end..apical_end]
+            apical_budget: synapses[rewarded_end..apical_end]
                 .iter()
                 .map(|s| s.weight)
                 .sum(),
             synapses,
             links,
             basal_end,
+            rewarded_end,
             apical_end,
             in_flight: Vec::new(),
             rng,
@@ -259,22 +314,29 @@ impl Unit {
                 shared
                     .basal_rule
                     .on_input(&mut self.synapses[id], &self.spike_trace, now);
+            } else if id < self.rewarded_end {
+                if let Some(rule) = shared.reward_rule {
+                    rule.on_input(&mut self.synapses[id], now);
+                }
             } else if id < self.apical_end {
-                let apical = &mut self.synapses[self.basal_end..self.apical_end];
+                let apical = &mut self.synapses[self.rewarded_end..self.apical_end];
                 shared
                     .apical_rule
-                    .on_input(apical, id - self.basal_end, now);
+                    .on_input(apical, id - self.rewarded_end, now);
             }
         }
         // Hand the buffer back so its allocation is reused.
         self.in_flight[slot] = due;
     }
 
-    fn receive_external(&mut self, inputs: &[ExternalInput], inhibitory: bool, column: f64) {
+    fn receive_external(&mut self, inputs: &[ExternalInput], shared: &Shared, i: usize) {
+        let (inhibitory, width) = (shared.inhibitory[i], shared.config.topology.width);
+        let column = (i % width) as f64;
         for input in inputs {
             let wanted = inhibitory == (input.to == Population::Inhibitory);
             let lit = input.columns.as_ref().is_none_or(|c| c.contains(&column));
-            if wanted && lit {
+            let inside = input.region.is_none_or(|r| r.contains(i, width));
+            if wanted && lit && inside {
                 let events = self.rng.poisson(input.none);
                 self.conductances[input.site].excitatory += events as f64 * input.weight;
             }
@@ -303,6 +365,9 @@ impl Unit {
                 &mut self.spike_trace,
                 now,
             );
+            if let Some(rule) = shared.reward_rule {
+                rule.on_spike(&mut self.synapses[self.basal_end..self.rewarded_end], now);
+            }
             self.fired.push(step);
             self.spikes_since_balance += 1;
         }
@@ -324,10 +389,10 @@ impl Unit {
             return;
         }
         let factor = (1.0 + h.gain * (1.0 - self.rate / h.target_rate)).clamp(0.5, 2.0);
-        for s in &mut self.synapses[..self.basal_end] {
+        for s in &mut self.synapses[..self.rewarded_end] {
             s.weight = (s.weight * factor).min(s.max);
         }
-        let apical = &mut self.synapses[self.basal_end..self.apical_end];
+        let apical = &mut self.synapses[self.rewarded_end..self.apical_end];
         let total: f64 = apical.iter().map(|s| s.weight).sum();
         if total > 0.0 {
             let ceiling: f64 = apical.iter().map(|s| s.max).sum();
@@ -396,6 +461,8 @@ impl Network {
             outgoing,
             basal_rule: BasalRule::new(&config.basal_plasticity),
             apical_rule: ApicalRule::new(&config.apical_plasticity),
+            reward_rule: config.reward_plasticity.as_ref().map(RewardRule::new),
+            task: config.task.as_ref().map(|t| Task::new(config, t)),
             block,
             step: 0,
         }
@@ -413,12 +480,20 @@ impl Network {
         let h = &self.config.homeostasis;
         let balance_every = (h.interval * 1000.0 / self.config.simulation.dt).round() as usize;
         let next_balance = (self.step / balance_every + 1) * balance_every;
-        let end = (self.step + self.block).min(limit).min(next_balance);
+        let next_event = self
+            .task
+            .as_ref()
+            .map_or(limit, |t| t.next_event(self.step));
+        let end = (self.step + self.block)
+            .min(limit)
+            .min(next_balance)
+            .min(next_event);
         let steps = self.step..end;
 
+        let sensed = self.task.as_ref().and_then(|t| t.sensed(self.step));
         let inputs: Vec<Vec<ExternalInput>> = steps
             .clone()
-            .map(|step| external_inputs(&self.config, step))
+            .map(|step| external_inputs(&self.config, step, sensed))
             .collect();
         let (dt, s) = (self.config.simulation.dt, &self.config.synapse);
         let shared = Shared {
@@ -426,6 +501,7 @@ impl Network {
             inhibitory: &self.inhibitory,
             basal_rule: &self.basal_rule,
             apical_rule: &self.apical_rule,
+            reward_rule: self.reward_rule.as_ref(),
             keep: Conductance {
                 excitatory: (-dt / s.tau_excitatory).exp(),
                 inhibitory: (-dt / s.tau_inhibitory).exp(),
@@ -441,10 +517,9 @@ impl Network {
                     potentials.clear();
                 }
                 let inhibitory = shared.inhibitory[i];
-                let column = (i % shared.config.topology.width) as f64;
                 for (step, inputs) in steps.clone().zip(&inputs) {
                     unit.receive(step, &shared);
-                    unit.receive_external(inputs, inhibitory, column);
+                    unit.receive_external(inputs, &shared, i);
                     unit.integrate(step, &shared, inhibitory);
                 }
             });
@@ -464,6 +539,17 @@ impl Network {
         spikes.sort_unstable();
 
         self.step = end;
+        if let Some(task) = &mut self.task {
+            let excitatory = spikes.iter().filter(|(_, i)| !self.inhibitory[*i as usize]);
+            task.count(excitatory.map(|&(_, i)| i as usize));
+            let signal = task.finish(end);
+            if let (Some(signal), Some(rule)) = (signal, &self.reward_rule) {
+                let now = end as f64 * dt;
+                self.units.par_iter_mut().for_each(|u| {
+                    rule.on_reward(&mut u.synapses[u.basal_end..u.rewarded_end], signal, now)
+                });
+            }
+        }
         if end == next_balance {
             for (unit, &inhibitory) in self.units.iter_mut().zip(&self.inhibitory) {
                 unit.balance(&self.config.homeostasis, inhibitory);
@@ -489,6 +575,32 @@ impl Network {
             .enumerate()
             .filter(|(_, (_, count))| *count > 0)
             .map(|(i, (sum, count))| (i as i32 - width, 100.0 * sum / *count as f64))
+            .collect()
+    }
+
+    /// Mean change of the rewarded weights between each pair of regions.
+    fn pathway_changes(&self) -> Vec<(usize, usize, f32)> {
+        let (regions, width) = (&self.config.region, self.config.topology.width);
+        let home = |neuron: u32| {
+            regions
+                .iter()
+                .position(|r| r.contains(neuron as usize, width))
+        };
+        let mut sums = vec![(0.0, 0usize); regions.len() * regions.len()];
+        for (link, s) in self.synapses().filter(|(l, _)| l.rewarded) {
+            if let (Some(from), Some(to)) = (home(link.source), home(link.target)) {
+                let sum = &mut sums[from * regions.len() + to];
+                sum.0 += s.weight / s.initial - 1.0;
+                sum.1 += 1;
+            }
+        }
+        sums.iter()
+            .enumerate()
+            .filter(|(_, (_, count))| *count > 0)
+            .map(|(i, (sum, count))| {
+                let percent = 100.0 * sum / *count as f64;
+                (i / regions.len(), i % regions.len(), percent as f32)
+            })
             .collect()
     }
 
@@ -535,6 +647,18 @@ impl Network {
         let (mut excitatory_hz, mut inhibitory_hz) = (Vec::new(), Vec::new());
         let (mut excitatory_spikes, mut inhibitory_spikes) = (0, 0);
 
+        let name = |i: usize| c.region[i].name.clone();
+        let mut pathways: Vec<_> = self
+            .pathway_changes()
+            .into_iter()
+            .map(|(from, to, change)| Pathway {
+                from: name(from),
+                to: name(to),
+                change: vec![change],
+            })
+            .collect();
+        let mut sampled = 0;
+
         let mut next_bin = bin_steps;
         while self.step < steps {
             let start = self.step;
@@ -564,6 +688,13 @@ impl Network {
                         p.basal.push(round(basal));
                         p.apical.push(round(apical));
                     }
+                }
+            }
+            let made = self.task.as_ref().map_or(0, |t| t.decisions.len());
+            if made / PATHWAY_EVERY > sampled {
+                sampled = made / PATHWAY_EVERY;
+                for (p, (_, _, change)) in pathways.iter_mut().zip(self.pathway_changes()) {
+                    p.change.push(change);
                 }
             }
             if self.step == next_bin {
@@ -598,6 +729,32 @@ impl Network {
             excitatory_hz,
             inhibitory_hz,
             learned: self.learned_by_offset(),
+            regions: c
+                .region
+                .iter()
+                .map(|r| RegionRecord {
+                    name: r.name.clone(),
+                    columns: r.columns,
+                    rows: r.rows,
+                })
+                .collect(),
+            task: c
+                .task
+                .as_ref()
+                .zip(self.task.as_ref())
+                .map(|(t, task)| TaskRecord {
+                    track: t.track,
+                    sense_ms: t.sense_time,
+                    period_ms: t.sense_time + t.pause,
+                    rewarded: t.reward,
+                    sense_left: sensing_region(&c, Sense::TargetLeft),
+                    sense_right: sensing_region(&c, Sense::TargetRight),
+                    step_left: t.step_left.clone(),
+                    step_right: t.step_right.clone(),
+                    decisions: task.decisions.clone(),
+                    pathway_every: PATHWAY_EVERY,
+                    pathways,
+                }),
         }
     }
 }
@@ -610,6 +767,28 @@ fn params(config: &NetworkConfig, inhibitory: bool) -> &NeuronParams {
     }
 }
 
+fn sensing_region(config: &NetworkConfig, sense: Sense) -> Option<String> {
+    let input = config.input.iter().find(|i| i.when == Some(sense))?;
+    input.region.clone()
+}
+
+fn in_regions(config: &NetworkConfig, names: &[String], neuron: usize) -> bool {
+    let width = config.topology.width;
+    names.is_empty()
+        || names
+            .iter()
+            .filter_map(|name| config.region(name))
+            .any(|r| r.contains(neuron, width))
+}
+
+fn share_region(config: &NetworkConfig, a: usize, b: usize) -> bool {
+    let width = config.topology.width;
+    config
+        .region
+        .iter()
+        .any(|r| r.contains(a, width) && r.contains(b, width))
+}
+
 /// Draw one target neuron's inputs for one kind of connection.
 fn connect(
     config: &NetworkConfig,
@@ -618,7 +797,9 @@ fn connect(
     inhibitory: &[bool],
     rng: &mut Rng,
 ) -> Vec<(Link, Synapse)> {
-    if inhibitory[target] != (c.to == Population::Inhibitory) {
+    if inhibitory[target] != (c.to == Population::Inhibitory)
+        || !in_regions(config, &c.to_regions, target)
+    {
         return Vec::new();
     }
     let t = &config.topology;
@@ -630,7 +811,9 @@ fn connect(
             let source = y as usize * t.width + x as usize;
             let distance = ((x - tx).pow(2) as f64 + (y - ty).pow(2) as f64).sqrt();
             let wanted = inhibitory[source] == (c.from == Population::Inhibitory);
-            if source != target && wanted && distance <= c.max_distance {
+            let allowed = in_regions(config, &c.from_regions, source)
+                && (!c.same_region || share_region(config, source, target));
+            if source != target && wanted && allowed && distance <= c.max_distance {
                 sources.push((source, distance));
             }
         }
@@ -647,6 +830,7 @@ fn connect(
                 target: target as u32,
                 site: c.site,
                 plastic: c.plastic,
+                rewarded: c.rewarded,
                 delay_steps: (delay / config.simulation.dt).round() as u32,
             };
             let position = rng.unit() * t.apical_length;

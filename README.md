@@ -9,13 +9,11 @@ Komiyama ([Science 2025](https://www.science.org/doi/10.1126/science.ads4706)):
   spike weakens the synapse slightly.
 - **Apical:** input paired with input to nearby synapses, regardless of spikes.
 
-## Network
-
-A 2D sheet of 2,000 neurons, about 230,000 synapses, and a bar of input that
-sweeps across it:
+## Networks
 
 ```bash
-cargo run --release -- network configs/network_2d.toml site
+cargo run --release -- network configs/walker.toml site/walker
+cargo run --release -- network configs/network_2d.toml site/motion
 cp web/index.html site/
 python3 -m http.server -d site
 ```
@@ -23,12 +21,42 @@ python3 -m http.server -d site
 Then open http://localhost:8000. CI does the same on every push and, on `main`,
 publishes the result to GitHub Pages.
 
-`configs/network_2d.toml` sets the sheet size, the share of inhibitory neurons,
-who connects to whom and how far, external input, learning, balancing, and what
-is recorded. Neurons run in parallel for as long as the shortest transmission
-delay, then exchange spikes. The seed fixes the result, whatever the number of threads.
+The configs set the sheet size, named regions, who connects to whom and how far,
+external input, the task, learning, balancing, and what is recorded. Neurons run
+in parallel for as long as the shortest transmission delay, then exchange
+spikes. The seed fixes the result, whatever the number of threads.
 
-**What it learns.** After 30 simulated seconds, connections pointing against the
+### Walker: senses, motors and reward
+
+`configs/walker.toml` closes the loop between the network and a small world. A
+walker on a track senses for 200 ms whether its target is to the left or right,
+then steps towards whichever motor region fired more. Its step decides what it
+senses next.
+
+Connections from senses to motors start out equal. When input is followed by a
+spike the synapse becomes eligible for change, and the reward signal (reward
+minus the reward expected for that sense) then strengthens or weakens it.
+
+Share of correct steps in the last sixth of 45 s runs:
+
+| | Seeds | Correct |
+|---|---|---|
+| As configured | 6 | 84-100% |
+| Motor regions swapped | 4 | 84-100% |
+| No reward signal | 6 | 20-64% |
+
+Each figure covers 25 steps. A walker that has learned nothing can score below
+50%, because it gets stuck at one end with the target always on the other side.
+
+The reward rule is a standard one, not from the paper below, which only notes that
+such signals probably act alongside its two rules.
+
+### Moving bar
+
+`configs/network_2d.toml` is 2,000 neurons and about 230,000 synapses, with a bar
+of input that sweeps across the sheet.
+
+After 30 simulated seconds, connections pointing against the
 bar's motion are clearly weaker than those pointing along it. Reversing the bar
 reverses this, and without a bar there is no preference; `cargo test` checks both.
 

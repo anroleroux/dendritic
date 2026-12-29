@@ -1,10 +1,10 @@
 //! Everything that defines a network simulation.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     neuron::NeuronParams,
-    plasticity::{ApicalPlasticityParams, BasalPlasticityParams},
+    plasticity::{ApicalPlasticityParams, BasalPlasticityParams, RewardPlasticityParams},
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -16,11 +16,15 @@ pub struct NetworkConfig {
     pub synapse: SynapseParams,
     pub basal_plasticity: BasalPlasticityParams,
     pub apical_plasticity: ApicalPlasticityParams,
+    pub reward_plasticity: Option<RewardPlasticityParams>,
     pub homeostasis: Homeostasis,
+    #[serde(default)]
+    pub region: Vec<Region>,
     #[serde(default)]
     pub connection: Vec<Connection>,
     #[serde(default)]
     pub input: Vec<InputSource>,
+    pub task: Option<TaskConfig>,
     pub recording: Recording,
 }
 
@@ -97,6 +101,51 @@ pub enum Site {
     Apical,
 }
 
+/// A named rectangle of the sheet, as [first, end) ranges.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub name: String,
+    pub columns: [usize; 2],
+    pub rows: [usize; 2],
+}
+
+impl Region {
+    pub fn contains(&self, neuron: usize, sheet_width: usize) -> bool {
+        let (x, y) = (neuron % sheet_width, neuron / sheet_width);
+        (self.columns[0]..self.columns[1]).contains(&x) && (self.rows[0]..self.rows[1]).contains(&y)
+    }
+}
+
+/// What the walker can sense about its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sense {
+    TargetLeft,
+    TargetRight,
+}
+
+/// A walker on a track that is rewarded for stepping towards a target. In each
+/// decision it senses the target's side, then steps to the side whose motor
+/// region fired more.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskConfig {
+    /// Number of places on the track.
+    pub track: usize,
+    /// How long the walker senses the target before stepping, in ms.
+    pub sense_time: f64,
+    /// Pause after each step, in ms.
+    pub pause: f64,
+    /// Motor regions.
+    pub step_left: String,
+    pub step_right: String,
+    /// Without it the walker still moves but no reward signal is sent.
+    pub reward: bool,
+    /// How fast the expected reward follows the received one, per decision.
+    pub expectation_rate: f64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Connection {
@@ -111,6 +160,17 @@ pub struct Connection {
     /// Learn by the rule of the target dendrite.
     #[serde(default)]
     pub plastic: bool,
+    /// Learn from the task's reward signal instead.
+    #[serde(default)]
+    pub rewarded: bool,
+    /// Regions the sources and targets must lie in; empty means anywhere.
+    #[serde(default)]
+    pub from_regions: Vec<String>,
+    #[serde(default)]
+    pub to_regions: Vec<String>,
+    /// Connect only neurons that share a region.
+    #[serde(default)]
+    pub same_region: bool,
 }
 
 /// Random external input: every target neuron gets its own Poisson train.
@@ -124,6 +184,10 @@ pub struct InputSource {
     pub weight: f64,
     /// Without a bar the input is on everywhere, all the time.
     pub bar: Option<Bar>,
+    /// Region that receives it; everywhere if not given.
+    pub region: Option<String>,
+    /// Makes this a sense of the task: on only while the walker senses this.
+    pub when: Option<Sense>,
 }
 
 /// A vertical bar that sweeps across the sheet; input is on only under it.
@@ -177,7 +241,62 @@ impl NetworkConfig {
         Ok(config)
     }
 
+    pub fn region(&self, name: &str) -> Option<&Region> {
+        self.region.iter().find(|r| r.name == name)
+    }
+
+    fn validate_regions(&self) -> Result<(), String> {
+        for (i, r) in self.region.iter().enumerate() {
+            let fits = |[a, b]: [usize; 2], size| a < b && b <= size;
+            if !(fits(r.columns, self.topology.width) && fits(r.rows, self.topology.height)) {
+                return Err(format!("region {}: empty or off the sheet", r.name));
+            }
+            if self.region[..i].iter().any(|other| other.name == r.name) {
+                return Err(format!("region {} is defined twice", r.name));
+            }
+        }
+        let connections = self
+            .connection
+            .iter()
+            .flat_map(|c| c.from_regions.iter().chain(&c.to_regions));
+        let inputs = self.input.iter().filter_map(|i| i.region.as_ref());
+        let motors = self.task.iter().flat_map(|t| [&t.step_left, &t.step_right]);
+        for name in connections.chain(inputs).chain(motors) {
+            if self.region(name).is_none() {
+                return Err(format!("there is no region called {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_task(&self) -> Result<(), String> {
+        if let Some(rule) = &self.reward_plasticity {
+            rule.validate()?;
+        }
+        let Some(t) = &self.task else {
+            if self.input.iter().any(|i| i.when.is_some()) {
+                return Err("an input with `when` needs a [task]".into());
+            }
+            if self.connection.iter().any(|c| c.rewarded) {
+                return Err("rewarded connections need a [task]".into());
+            }
+            return Ok(());
+        };
+        if t.track < 2 {
+            return Err("task.track must be at least 2".into());
+        }
+        if !(t.sense_time >= self.simulation.dt && t.pause >= self.simulation.dt) {
+            return Err("task.sense_time and pause must be at least simulation.dt".into());
+        }
+        if !(0.0..=1.0).contains(&t.expectation_rate) {
+            return Err("task.expectation_rate must be between 0 and 1".into());
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<(), String> {
+        self.validate_regions()?;
+        self.validate_task()?;
         let (s, t, h, r) = (
             &self.simulation,
             &self.topology,
@@ -231,6 +350,15 @@ impl NetworkConfig {
             let can_learn = c.from == Population::Excitatory
                 && c.to == Population::Excitatory
                 && c.site != Site::Soma;
+            if c.rewarded && (c.plastic || c.site != Site::Basal || !can_learn) {
+                return Err(format!(
+                    "connection {}: rewarded needs excitatory inputs to excitatory basal dendrites, without plastic",
+                    i + 1
+                ));
+            }
+            if c.rewarded && self.reward_plasticity.is_none() {
+                return Err("rewarded connections need [reward_plasticity]".into());
+            }
             if c.plastic && !can_learn {
                 return Err(format!(
                     "connection {}: only excitatory inputs to excitatory dendrites can be plastic",

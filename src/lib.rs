@@ -9,3 +9,4 @@ pub mod neuron;
 pub mod plasticity;
 pub mod plot;
 pub mod stdp;
+pub mod task;

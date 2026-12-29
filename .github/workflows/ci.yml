@@ -20,7 +20,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo build --locked --release
       - run: ./target/release/dendritic single configs/single_neuron.toml site/single
-      - run: ./target/release/dendritic network configs/network_2d.toml site
+      - run: ./target/release/dendritic network configs/network_2d.toml site/motion
+      - run: ./target/release/dendritic network configs/walker.toml site/walker
       - run: cp web/index.html site/
       - uses: actions/upload-artifact@v4
         with:

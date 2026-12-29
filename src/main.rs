@@ -46,6 +46,21 @@ fn network(config: &NetworkConfig, out: &Path) -> Result<(), Box<dyn Error>> {
             .collect();
         println!("{name} rate over the run (Hz): {}", parts.join(" "));
     }
+    if let Some(task) = &recording.task {
+        let parts: Vec<String> = task
+            .decisions
+            .chunks(task.decisions.len().div_ceil(8).max(1))
+            .map(|c| {
+                let good = c.iter().filter(|d| d.reward > 0.0).count();
+                format!("{:.0}", 100.0 * good as f64 / c.len() as f64)
+            })
+            .collect();
+        println!("steps towards the target (%): {}", parts.join(" "));
+        for p in &task.pathways {
+            let change = p.change.last().copied().unwrap_or_default();
+            println!("{} -> {}: {change:+.0}%", p.from, p.to);
+        }
+    }
     fs::create_dir_all(out)?;
     fs::write(
         out.join("recording.json"),

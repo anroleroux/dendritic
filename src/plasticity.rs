@@ -36,6 +36,30 @@ pub struct ApicalPlasticityParams {
     pub tau: f64,
 }
 
+/// Basal learning that waits for a reward signal.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewardPlasticityParams {
+    /// How closely a spike must follow input for the synapse to become
+    /// eligible, and the largest change one pair can cause per unit of reward.
+    pub pairing: TraceParams,
+    /// How long a synapse stays eligible.
+    pub tau_eligibility: f64,
+}
+
+impl RewardPlasticityParams {
+    pub fn validate(&self) -> Result<(), String> {
+        let t = &self.pairing;
+        if !(t.tau_rise > 0.0 && t.tau_decay > t.tau_rise && t.tau_decay.is_finite()) {
+            return Err("reward_plasticity.pairing: need 0 < tau_rise < tau_decay".into());
+        }
+        if !(self.tau_eligibility.is_finite() && self.tau_eligibility > 0.0) {
+            return Err("reward_plasticity.tau_eligibility must be positive".into());
+        }
+        Ok(())
+    }
+}
+
 impl BasalPlasticityParams {
     pub fn validate(&self) -> Result<(), String> {
         for (name, t) in [("ltp", &self.ltp), ("ltd", &self.ltd)] {
@@ -121,6 +145,8 @@ pub struct Synapse {
     /// Position along its dendrite, in um.
     pub position: f64,
     input: Trace,
+    /// Change waiting for a reward signal, as it stood at the given time.
+    eligibility: (f64, f64),
 }
 
 impl Synapse {
@@ -131,6 +157,7 @@ impl Synapse {
             max,
             position,
             input: Trace::default(),
+            eligibility: (0.0, 0.0),
         }
     }
 
@@ -171,6 +198,47 @@ impl BasalRule {
             s.change(self.params.ltp.amplitude * recent);
         }
         self.ltd.bump(spikes, now);
+    }
+}
+
+/// Input followed by a spike makes a synapse eligible; a reward signal then
+/// strengthens (or, if negative, weakens) it in proportion.
+#[derive(Debug, Clone)]
+pub struct RewardRule {
+    amplitude: f64,
+    pairing: Kernel,
+    tau_eligibility: f64,
+}
+
+impl RewardRule {
+    pub fn new(params: &RewardPlasticityParams) -> Self {
+        RewardRule {
+            amplitude: params.pairing.amplitude,
+            pairing: Kernel::new(&params.pairing),
+            tau_eligibility: params.tau_eligibility,
+        }
+    }
+
+    pub fn on_input(&self, s: &mut Synapse, now: f64) {
+        self.pairing.bump(&mut s.input, now);
+    }
+
+    pub fn on_spike(&self, synapses: &mut [Synapse], now: f64) {
+        for s in synapses {
+            let added = self.amplitude * self.pairing.value(&s.input, now);
+            s.eligibility = (self.eligibility(s, now) + added, now);
+        }
+    }
+
+    pub fn on_reward(&self, synapses: &mut [Synapse], signal: f64, now: f64) {
+        for s in synapses {
+            s.change(signal * self.eligibility(s, now));
+        }
+    }
+
+    fn eligibility(&self, s: &Synapse, now: f64) -> f64 {
+        let (value, at) = s.eligibility;
+        value * (-(now - at) / self.tau_eligibility).exp()
     }
 }
 

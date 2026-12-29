@@ -1,0 +1,227 @@
+# A walker chasing a target. The left half of the sheet senses which side the
+# target is on; the right half decides which way to step. Connections from the
+# senses to the motor regions start out equal and learn only from reward.
+# Units: ms, mV, pF, nS, pA, um unless noted. Distances on the sheet are in sites.
+
+[simulation]
+dt       = 0.1
+duration = 60.0          # seconds
+seed     = 1
+
+[topology]
+width  = 40
+height = 30
+inhibitory_fraction = 0.2
+apical_length  = 400.0
+delay_base     = 1.0
+delay_per_site = 0.1
+
+[[region]]
+name    = "target is left"
+columns = [0, 20]
+rows    = [0, 15]
+
+[[region]]
+name    = "target is right"
+columns = [0, 20]
+rows    = [15, 30]
+
+[[region]]
+name    = "step left"
+columns = [20, 40]
+rows    = [0, 15]
+
+[[region]]
+name    = "step right"
+columns = [20, 40]
+rows    = [15, 30]
+
+[task]
+track      = 15
+sense_time = 200.0
+pause      = 100.0
+step_left  = "step left"
+step_right = "step right"
+reward     = true
+expectation_rate = 0.1
+
+[neuron.excitatory]
+e_leak = -70.0
+soma   = { capacitance = 100.0, g_leak = 6.0 }
+basal  = { capacitance = 50.0, g_leak = 3.0, g_soma = 20.0 }
+apical = { capacitance = 50.0, g_leak = 3.0, g_soma = 10.0 }
+v_threshold  = -50.0
+slope_factor = 2.0
+v_detect     = -30.0
+v_peak       = 20.0
+v_reset      = -62.0
+spike_width  = 1.0
+refractory   = 4.0
+adapt_g      = 2.0
+adapt_jump   = 60.0
+tau_adapt    = 100.0
+
+# Fast-spiking: smaller, recovers sooner and does not adapt.
+[neuron.inhibitory]
+e_leak = -70.0
+soma   = { capacitance = 60.0, g_leak = 6.0 }
+basal  = { capacitance = 30.0, g_leak = 2.0, g_soma = 20.0 }
+apical = { capacitance = 30.0, g_leak = 2.0, g_soma = 10.0 }
+v_threshold  = -50.0
+slope_factor = 1.0
+v_detect     = -35.0
+v_peak       = 20.0
+v_reset      = -65.0
+spike_width  = 0.5
+refractory   = 2.0
+adapt_g      = 0.0
+adapt_jump   = 0.0
+tau_adapt    = 100.0
+
+[synapse]
+e_excitatory   = 0.0
+e_inhibitory   = -75.0
+tau_excitatory = 3.0
+tau_inhibitory = 8.0
+max_growth     = 5.0
+
+# Both rules are the ones tested in configs/single_neuron.toml.
+[basal_plasticity]
+ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
+ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+input_cost = 0.00025
+
+[apical_plasticity]
+amplitude = 0.005
+reach     = 20.0
+tau       = 20.0
+
+# A spike shortly after input makes a synapse eligible; the reward signal then
+# changes it. Not from the paper, which only notes that such signals exist.
+[reward_plasticity]
+pairing = { amplitude = 0.04, tau_rise = 1.2, tau_decay = 20.0 }
+tau_eligibility = 200.0
+
+[homeostasis]
+enabled     = true
+target_rate = 5.0
+gain        = 0.02
+interval    = 1.0
+tau_rate    = 5.0
+
+# Within each region: the same circuit as in network_2d.toml
+[[connection]]
+from = "excitatory"
+to   = "excitatory"
+site = "basal"
+same_region  = true
+max_distance = 8.0
+inputs  = 40
+weight  = 0.5
+plastic = true
+
+[[connection]]
+from = "excitatory"
+to   = "excitatory"
+site = "apical"
+same_region  = true
+max_distance = 16.0
+inputs  = 30
+weight  = 0.5
+plastic = true
+
+[[connection]]
+from = "excitatory"
+to   = "inhibitory"
+site = "basal"
+same_region  = true
+max_distance = 8.0
+inputs = 60
+weight = 0.6
+
+[[connection]]
+from = "inhibitory"
+to   = "excitatory"
+site = "soma"
+same_region  = true
+max_distance = 8.0
+inputs = 25
+weight = 2.0
+
+[[connection]]
+from = "inhibitory"
+to   = "inhibitory"
+site = "soma"
+same_region  = true
+max_distance = 8.0
+inputs = 15
+weight = 2.0
+
+# Senses to motors: every motor neuron can hear both senses
+[[connection]]
+from = "excitatory"
+to   = "excitatory"
+site = "basal"
+from_regions = ["target is left", "target is right"]
+to_regions   = ["step left", "step right"]
+max_distance = 60.0
+inputs   = 80
+weight   = 0.5
+rewarded = true
+
+# The motor regions suppress each other, so one of them wins
+[[connection]]
+from = "excitatory"
+to   = "inhibitory"
+site = "basal"
+from_regions = ["step left"]
+to_regions   = ["step right"]
+max_distance = 60.0
+inputs = 40
+weight = 0.6
+
+[[connection]]
+from = "excitatory"
+to   = "inhibitory"
+site = "basal"
+from_regions = ["step right"]
+to_regions   = ["step left"]
+max_distance = 60.0
+inputs = 40
+weight = 0.6
+
+# Constant random background
+[[input]]
+to   = "excitatory"
+site = "basal"
+rate = 2500.0
+weight = 1.0
+
+[[input]]
+to   = "inhibitory"
+site = "basal"
+rate = 1200.0
+weight = 1.0
+
+# Senses
+[[input]]
+to     = "excitatory"
+site   = "basal"
+region = "target is left"
+when   = "target_left"
+rate   = 5000.0
+weight = 1.0
+
+[[input]]
+to     = "excitatory"
+site   = "basal"
+region = "target is right"
+when   = "target_right"
+rate   = 5000.0
+weight = 1.0
+
+[recording]
+windows = [[0.0, 4.5], [55.5, 60.0]]
+probes  = [[30, 7], [30, 22], [10, 7]]
+probe_interval = 0.5
+rate_bin = 100.0
