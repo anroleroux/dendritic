@@ -29,23 +29,29 @@ fn matches_the_target_curve() {
 }
 
 #[test]
-fn timing_order_decides_the_sign_and_distant_pairs_do_nothing() {
-    let points = stdp::run_curve(&config()).unwrap();
+fn timing_order_decides_the_sign_and_distant_spikes_do_not_matter() {
+    let c = config();
+    let (input_alone, _) = stdp::run_unpaired(&c, true);
+    let points = stdp::run_curve(&c).unwrap();
     for p in &points {
         if p.dt_ms.abs() > 60.0 {
-            assert!(p.change_pct.abs() < 0.5, "{p:?}");
-        } else if p.dt_ms.abs() > 0.5 {
+            assert!((p.change_pct - input_alone).abs() < 0.5, "{p:?}");
+        } else if p.dt_ms.abs() < 30.0 && p.dt_ms.abs() > 0.5 {
             assert_eq!(p.change_pct > 0.0, p.dt_ms < 0.0, "{p:?}");
         }
     }
 }
 
 #[test]
-fn either_stimulus_alone_changes_nothing() {
+fn input_alone_weakens_slightly_and_spikes_alone_do_nothing() {
     let c = config();
     let (change, spikes) = stdp::run_unpaired(&c, true);
     assert_eq!(spikes, 0, "synaptic input alone must stay below threshold");
-    assert!(change.abs() < 1e-9);
+    let expected = -100.0 * c.basal_plasticity.input_cost * c.protocol.pairings as f64;
+    assert!(
+        change < 0.0 && (change - expected).abs() < 0.1,
+        "{change} vs {expected}"
+    );
     let (change, spikes) = stdp::run_unpaired(&c, false);
     assert_eq!(spikes, c.protocol.pairings);
     assert!(change.abs() < 1e-9);
@@ -108,6 +114,7 @@ fn bad_configs_are_rejected() {
         ("dt            = 0.1", "dt = 0.0"),
         ("weight     = 1.0", "wieght = 1.0"),
         ("period        = 1000.0", "period = 100.0"),
+        ("input_cost = 0.00025", "input_cost = -0.1"),
         ("reach     = 20.0", "reach = 0.0"),
         ("[50.0, 55.0, 60.0]", "[50.0]"),
     ] {

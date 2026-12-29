@@ -63,6 +63,9 @@ impl Config {
                 ));
             }
         }
+        if !(l.input_cost.is_finite() && l.input_cost >= 0.0) {
+            return Err("basal_plasticity.input_cost must not be negative".into());
+        }
         if s.weight > s.weight_max {
             return Err("synapse.weight exceeds synapse.weight_max".into());
         }

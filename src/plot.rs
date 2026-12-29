@@ -175,7 +175,7 @@ pub fn compartments_svg(
 
     // Bars: which synapses strengthen, with and without spikes.
     let (top, bottom) = (90.0, 300.0);
-    let py = |y: f64| scale(y, (0.0, 60.0), (bottom, top));
+    let py = |y: f64| scale(y, (-20.0, 60.0), (bottom, top));
     text(
         &mut s,
         LEFT,
@@ -184,7 +184,7 @@ pub fn compartments_svg(
         MUTED,
         "Change in EPSC amplitude",
     );
-    for y in [0.0, 20.0, 40.0, 60.0] {
+    for y in [-20.0, 0.0, 20.0, 40.0, 60.0] {
         line(
             &mut s,
             (LEFT, py(y)),
@@ -220,22 +220,28 @@ pub fn compartments_svg(
             (centre - 45.0, with, MODEL),
             (centre + 1.0, without, TARGET),
         ] {
-            let height = bottom - py(value);
-            if height > 4.0 {
+            // Rounded at the data end, square at the zero line.
+            let (zero, end) = (py(0.0), py(value));
+            let r = (end - zero).abs().min(4.0).copysign(end - zero);
+            if r != 0.0 {
+                let (edge, rx) = (end - r, r.abs());
                 let _ = writeln!(
                     s,
-                    r#"<path d="M{x:.1} {bottom}v{:.1}q0 -4 4 -4h36q4 0 4 4v{:.1}z" fill="{fill}"/>"#,
-                    4.0 - height,
-                    height - 4.0
+                    r#"<path d="M{x:.1} {zero:.1}V{edge:.1}q0 {r:.1} {rx:.1} {r:.1}H{:.1}q{rx:.1} 0 {rx:.1} {:.1}V{zero:.1}z" fill="{fill}"/>"#,
+                    x + 44.0 - rx,
+                    -r
                 );
             }
+            let label_y = if value < 0.0 { end + 16.0 } else { end - 6.0 };
+            // Adding zero turns a rounded -0 into 0.
+            let rounded = value.round() + 0.0;
             text(
                 &mut s,
                 x + 22.0,
-                py(value) - 6.0,
+                label_y,
                 "middle",
                 INK,
-                &format!("{:.0}%", value.abs()),
+                &format!("{rounded}%"),
             );
         }
         text(&mut s, centre, bottom + 20.0, "middle", INK, label);

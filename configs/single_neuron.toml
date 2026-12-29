@@ -31,6 +31,10 @@ tau_decay  = 3.0
 [basal_plasticity]
 ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
 ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+# Every input also costs this fraction of the initial weight, so input without a
+# spike weakens the synapse. Sixty inputs give -1.5%, close to where the right
+# tail of the target figure settles (about -1.4%). The paper gives no strength.
+input_cost = 0.00025
 
 # Apical rule: input paired with input to neighbouring synapses. Spikes play no part.
 # Two inputs at the same place and time strengthen both synapses by `amplitude`

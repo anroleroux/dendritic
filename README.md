@@ -5,7 +5,8 @@ an apical dendrite, each with its own membrane-potential differential equation.
 The two dendrites learn by different rules, following Wright, Hedrick and
 Komiyama ([Science 2025](https://www.science.org/doi/10.1126/science.ads4706)):
 
-- **Basal:** input paired with the neuron's own spikes (STDP).
+- **Basal:** input paired with the neuron's own spikes (STDP). Input without a
+  spike weakens the synapse slightly.
 - **Apical:** input paired with input to nearby synapses, regardless of spikes.
 
 So far this is one neuron, run through two experiments:
@@ -41,8 +42,10 @@ work together; they do not derive the rules from biology such as calcium dynamic
 Compared with the paper ([full text](https://pmc.ncbi.nlm.nih.gov/articles/PMC12906676/)):
 
 - **Blocking spikes.** Apical plasticity was unaffected, as here. Basal
-  strengthening was reduced and basal weakening doubled; here basal change is
-  simply zero, because the rule has no weakening for input without a spike.
+  strengthening was reduced and the share of weakening synapses doubled; here
+  the one basal synapse goes from strengthening to slight weakening. The paper
+  gives no strength for this, so `input_cost` is set from the right tail of the
+  STDP figure.
 - **Spike timing.** The paper found that input coinciding with spikes predicts
   basal strengthening, but saw no effect of their order, and notes its time
   resolution may be too low to tell. The STDP curve comes from other work.

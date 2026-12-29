@@ -27,6 +27,9 @@ pub struct BasalPlasticityParams {
     pub ltp: TraceParams,
     /// Left by a postsynaptic spike, read when input arrives.
     pub ltd: TraceParams,
+    /// Fraction of the initial weight lost with every input. A spike close
+    /// after the input outweighs it; without one the synapse weakens.
+    pub input_cost: f64,
 }
 
 /// Difference of two decaying exponentials, scaled so one event peaks at 1.
@@ -93,11 +96,11 @@ impl Synapse {
         self.post.decay();
     }
 
-    /// Presynaptic input arrives: open the conductance, then depress if the
-    /// neuron fired recently.
+    /// Presynaptic input arrives: open the conductance, then pay the input
+    /// cost and depress further if the neuron fired recently.
     pub fn on_input(&mut self, p: &SynapseParams, l: &BasalPlasticityParams) {
         self.conductance += self.weight;
-        self.change(p, -l.ltd.amplitude * self.post.value());
+        self.change(p, -l.input_cost - l.ltd.amplitude * self.post.value());
         self.pre.bump();
     }
 
