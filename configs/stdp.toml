@@ -1,0 +1,42 @@
+# Spike-timing experiment: one synapse on the basal dendrite of one neuron.
+# Units: ms, mV, pF, nS, pA.
+
+[neuron]
+e_leak = -70.0
+soma   = { capacitance = 100.0, g_leak = 6.0 }
+basal  = { capacitance = 50.0, g_leak = 3.0, g_soma = 20.0 }
+apical = { capacitance = 50.0, g_leak = 3.0, g_soma = 10.0 }
+# Adaptive exponential spike mechanism (soma only)
+v_threshold    = -50.0
+slope_factor   = 2.0
+v_detect       = -30.0   # crossing this is a spike
+v_peak         = 20.0    # soma is held here for spike_width
+v_reset        = -62.0   # then here until the refractory period ends
+spike_width    = 1.0
+refractory     = 4.0     # total, including spike_width
+adapt_g        = 2.0
+adapt_jump     = 60.0
+tau_adapt      = 100.0
+
+[synapse]
+weight     = 1.0         # peak conductance
+weight_max = 5.0
+e_reversal = 0.0
+tau_decay  = 3.0
+
+# Traces rise and then decay, so the curve passes continuously through zero.
+# Each amplitude is the largest fractional change (of the initial weight) that
+# one pre/post pair can cause.
+[plasticity]
+ltp = { amplitude = 0.00767, tau_rise = 1.2, tau_decay = 9.5 }
+ltd = { amplitude = 0.00667, tau_rise = 2.5, tau_decay = 10.0 }
+
+[protocol]
+dt            = 0.1
+pairings      = 60
+period        = 1000.0
+offset_min    = -90.0
+offset_max    = 80.0
+offset_step   = 2.0
+pulse_current = 3000.0   # somatic current pulse that evokes the spike
+pulse_width   = 2.0
