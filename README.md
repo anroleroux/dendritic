@@ -14,6 +14,7 @@ Komiyama ([Science 2025](https://www.science.org/doi/10.1126/science.ads4706)):
 ```bash
 cargo run --release -- network configs/walker.toml site/walker
 cargo run --release -- network configs/network_2d.toml site/motion
+cargo run --release -- network configs/block_3d.toml site/block
 cp web/index.html site/
 python3 -m http.server -d site
 ```
@@ -21,7 +22,7 @@ python3 -m http.server -d site
 Then open http://localhost:8000. CI does the same on every push and, on `main`,
 publishes the result to GitHub Pages.
 
-The configs set the sheet size, named regions, who connects to whom and how far,
+The configs set the sheet size and number of layers, named regions, who connects to whom and how far,
 external input, the task, learning, balancing, and what is recorded. Neurons run
 in parallel for as long as the shortest transmission delay, then exchange
 spikes. The seed fixes the result, whatever the number of threads.
@@ -59,6 +60,26 @@ of input that sweeps across the sheet.
 After 30 simulated seconds, connections pointing against the
 bar's motion are clearly weaker than those pointing along it. Reversing the bar
 reverses this, and without a bar there is no preference; `cargo test` checks both.
+
+### Layers in 3D
+
+`topology.depth` stacks sheets into a block, with distances measured in three
+dimensions. `configs/block_3d.toml` has 2,880 neurons in six layers. Only the
+bottom two see the bar. Each pair of layers connects up onto basal dendrites and
+back down onto apical ones.
+
+Strength of connections pointing with the bar minus those pointing against it, in
+percentage points, averaged over each pair of layers (30 s runs):
+
+| Layers | As configured (3 seeds) | No upward connections (1 seed) |
+|---|---|---|
+| Top | 7-9 | 0 |
+| Middle | 20 | 0 |
+| Input | 52-53 | 47 |
+
+How far it spreads depends on the strength of the upward connections, which was
+set by hand: at half the strength the top layers reach only 1. The layers are not
+a model of real cortical layers.
 
 **Balancing is an assumption.** Excitatory weights are scaled to hold each neuron
 near a target rate, and a neuron's apical weights share a budget, so some shrink

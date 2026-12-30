@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::{
     network::Rng,
-    network_config::{NetworkConfig, Region, Sense, TaskConfig},
+    network_config::{NetworkConfig, Region, Sense, TaskConfig, Topology},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,7 +28,7 @@ pub struct Decision {
 pub struct Task {
     config: TaskConfig,
     dt: f64,
-    sheet_width: usize,
+    topology: Topology,
     left: Region,
     right: Region,
     sense_steps: usize,
@@ -51,7 +51,7 @@ impl Task {
         let sense_steps = (task.sense_time / dt).round() as usize;
         let mut new = Task {
             dt,
-            sheet_width: config.topology.width,
+            topology: config.topology.clone(),
             left: region(&task.step_left),
             right: region(&task.step_right),
             sense_steps,
@@ -106,8 +106,8 @@ impl Task {
 
     pub fn count(&mut self, spikes: impl Iterator<Item = usize>) {
         for i in spikes {
-            self.left_spikes += self.left.contains(i, self.sheet_width) as usize;
-            self.right_spikes += self.right.contains(i, self.sheet_width) as usize;
+            self.left_spikes += self.left.contains(i, &self.topology) as usize;
+            self.right_spikes += self.right.contains(i, &self.topology) as usize;
         }
     }
 

@@ -1,4 +1,4 @@
-//! A sheet of neurons connected by delayed synapses.
+//! A sheet or layered block of neurons connected by delayed synapses.
 //!
 //! Every spike takes at least the shortest delay to arrive, so for that long
 //! neurons cannot affect each other. The network therefore advances in blocks
@@ -140,6 +140,8 @@ pub struct BarRecord {
     pub width: f64,
     pub speed: f64,
     pub period_ms: f64,
+    /// Region it is limited to, if any.
+    pub region: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +149,7 @@ pub struct RegionRecord {
     pub name: String,
     pub columns: [usize; 2],
     pub rows: [usize; 2],
+    pub layers: [usize; 2],
 }
 
 /// Mean change of the rewarded weights between two regions, in percent, at
@@ -181,6 +184,7 @@ const PATHWAY_EVERY: usize = 10;
 pub struct Recording {
     pub width: usize,
     pub height: usize,
+    pub depth: usize,
     pub duration_s: f64,
     pub synapses: usize,
     pub inhibitory: Vec<u32>,
@@ -193,6 +197,8 @@ pub struct Recording {
     /// Mean change of plastic basal weights in percent, by how many columns
     /// the target lies to the right of the source.
     pub learned: Vec<(i32, f64)>,
+    /// The same, for the neurons of each layer.
+    pub learned_by_layer: Vec<Vec<(i32, f64)>>,
     pub regions: Vec<RegionRecord>,
     pub task: Option<TaskRecord>,
 }
@@ -330,12 +336,12 @@ impl Unit {
     }
 
     fn receive_external(&mut self, inputs: &[ExternalInput], shared: &Shared, i: usize) {
-        let (inhibitory, width) = (shared.inhibitory[i], shared.config.topology.width);
-        let column = (i % width) as f64;
+        let (inhibitory, topology) = (shared.inhibitory[i], &shared.config.topology);
+        let column = (i % topology.width) as f64;
         for input in inputs {
             let wanted = inhibitory == (input.to == Population::Inhibitory);
             let lit = input.columns.as_ref().is_none_or(|c| c.contains(&column));
-            let inside = input.region.is_none_or(|r| r.contains(i, width));
+            let inside = input.region.is_none_or(|r| r.contains(i, topology));
             if wanted && lit && inside {
                 let events = self.rng.poisson(input.none);
                 self.conductances[input.site].excitatory += events as f64 * input.weight;
@@ -408,7 +414,7 @@ impl Unit {
 impl Network {
     pub fn new(config: &NetworkConfig) -> Self {
         let t = &config.topology;
-        let n = t.width * t.height;
+        let n = t.neurons();
         let mut rng = Rng(config.simulation.seed);
 
         let mut order: Vec<usize> = (0..n).collect();
@@ -430,8 +436,8 @@ impl Network {
                 Unit::new(neuron, incoming, config, Rng(rng.next()))
             })
             .collect();
-        for [x, y] in &config.recording.probes {
-            units[y * t.width + x].potentials = Some(Vec::new());
+        for probe in &config.recording.probes {
+            units[t.index(probe.place())].potentials = Some(Vec::new());
         }
 
         let mut outgoing = vec![Vec::new(); n];
@@ -561,10 +567,15 @@ impl Network {
     /// Mean change of plastic basal weights in percent, by column offset
     /// (target column - source column).
     pub fn learned_by_offset(&self) -> Vec<(i32, f64)> {
+        self.learned_where(|_| true)
+    }
+
+    /// The same for only the target neurons that `wanted` accepts.
+    pub fn learned_where(&self, wanted: impl Fn(usize) -> bool) -> Vec<(i32, f64)> {
         let width = self.config.topology.width as i32;
         let mut sums = vec![(0.0, 0usize); 2 * width as usize];
         for (link, s) in self.synapses() {
-            if link.plastic && link.site == Site::Basal {
+            if link.plastic && link.site == Site::Basal && wanted(link.target as usize) {
                 let offset = link.target as i32 % width - link.source as i32 % width;
                 let bin = &mut sums[(offset + width) as usize];
                 bin.0 += s.weight / s.initial - 1.0;
@@ -580,11 +591,11 @@ impl Network {
 
     /// Mean change of the rewarded weights between each pair of regions.
     fn pathway_changes(&self) -> Vec<(usize, usize, f32)> {
-        let (regions, width) = (&self.config.region, self.config.topology.width);
+        let (regions, topology) = (&self.config.region, &self.config.topology);
         let home = |neuron: u32| {
             regions
                 .iter()
-                .position(|r| r.contains(neuron as usize, width))
+                .position(|r| r.contains(neuron as usize, topology))
         };
         let mut sums = vec![(0.0, 0usize); regions.len() * regions.len()];
         for (link, s) in self.synapses().filter(|(l, _)| l.rewarded) {
@@ -612,7 +623,6 @@ impl Network {
         let steps = to_steps(c.simulation.duration * 1000.0);
         let bin_steps = to_steps(r.rate_bin).max(1);
         let probe_steps = to_steps(r.probe_interval).max(1);
-        let width = c.topology.width;
         let ranges: Vec<_> = r
             .windows
             .iter()
@@ -629,8 +639,8 @@ impl Network {
                 probes: r
                     .probes
                     .iter()
-                    .map(|[x, y]| ProbeRecord {
-                        neuron: y * width + x,
+                    .map(|probe| ProbeRecord {
+                        neuron: c.topology.index(probe.place()),
                         soma: Vec::new(),
                         basal: Vec::new(),
                         apical: Vec::new(),
@@ -706,8 +716,9 @@ impl Network {
         }
 
         Recording {
-            width,
+            width: c.topology.width,
             height: c.topology.height,
+            depth: c.topology.depth,
             duration_s: c.simulation.duration,
             synapses: self.synapses().count(),
             inhibitory: (0..self.inhibitory.len() as u32)
@@ -716,8 +727,9 @@ impl Network {
             bar: c
                 .input
                 .iter()
-                .find_map(|i| i.bar.as_ref())
-                .map(|b| BarRecord {
+                .find_map(|i| Some((i.bar.as_ref()?, &i.region)))
+                .map(|(b, region)| BarRecord {
+                    region: region.clone(),
                     moves_right: b.direction == Direction::Right,
                     width: b.width,
                     speed: b.speed,
@@ -729,6 +741,9 @@ impl Network {
             excitatory_hz,
             inhibitory_hz,
             learned: self.learned_by_offset(),
+            learned_by_layer: (0..c.topology.depth)
+                .map(|layer| self.learned_where(|target| c.topology.place(target)[2] == layer))
+                .collect(),
             regions: c
                 .region
                 .iter()
@@ -736,6 +751,7 @@ impl Network {
                     name: r.name.clone(),
                     columns: r.columns,
                     rows: r.rows,
+                    layers: r.layers.unwrap_or([0, c.topology.depth]),
                 })
                 .collect(),
             task: c
@@ -773,20 +789,19 @@ fn sensing_region(config: &NetworkConfig, sense: Sense) -> Option<String> {
 }
 
 fn in_regions(config: &NetworkConfig, names: &[String], neuron: usize) -> bool {
-    let width = config.topology.width;
     names.is_empty()
         || names
             .iter()
             .filter_map(|name| config.region(name))
-            .any(|r| r.contains(neuron, width))
+            .any(|r| r.contains(neuron, &config.topology))
 }
 
 fn share_region(config: &NetworkConfig, a: usize, b: usize) -> bool {
-    let width = config.topology.width;
+    let t = &config.topology;
     config
         .region
         .iter()
-        .any(|r| r.contains(a, width) && r.contains(b, width))
+        .any(|r| r.contains(a, t) && r.contains(b, t))
 }
 
 /// Draw one target neuron's inputs for one kind of connection.
@@ -803,18 +818,22 @@ fn connect(
         return Vec::new();
     }
     let t = &config.topology;
-    let (tx, ty) = ((target % t.width) as i64, (target / t.width) as i64);
-    let reach = c.max_distance.floor() as i64;
+    let [tx, ty, tz] = t.place(target);
+    let reach = c.max_distance.floor() as usize;
+    let near = |i: usize, size: usize| i.saturating_sub(reach)..(i + reach + 1).min(size);
     let mut sources = Vec::new();
-    for y in (ty - reach).max(0)..=(ty + reach).min(t.height as i64 - 1) {
-        for x in (tx - reach).max(0)..=(tx + reach).min(t.width as i64 - 1) {
-            let source = y as usize * t.width + x as usize;
-            let distance = ((x - tx).pow(2) as f64 + (y - ty).pow(2) as f64).sqrt();
-            let wanted = inhibitory[source] == (c.from == Population::Inhibitory);
-            let allowed = in_regions(config, &c.from_regions, source)
-                && (!c.same_region || share_region(config, source, target));
-            if source != target && wanted && allowed && distance <= c.max_distance {
-                sources.push((source, distance));
+    for z in near(tz, t.depth) {
+        for y in near(ty, t.height) {
+            for x in near(tx, t.width) {
+                let source = t.index([x, y, z]);
+                let square = |a: usize, b: usize| (a.abs_diff(b) as f64).powi(2);
+                let distance = (square(x, tx) + square(y, ty) + square(z, tz)).sqrt();
+                let wanted = inhibitory[source] == (c.from == Population::Inhibitory);
+                let allowed = in_regions(config, &c.from_regions, source)
+                    && (!c.same_region || share_region(config, source, target));
+                if source != target && wanted && allowed && distance <= c.max_distance {
+                    sources.push((source, distance));
+                }
             }
         }
     }
