@@ -1,6 +1,6 @@
 use dendritic::{
     network::Network,
-    network_config::{Direction, NetworkConfig, Site},
+    network_config::{Direction, NetworkConfig, Probe, Site},
 };
 
 const CONFIG: &str = include_str!("../configs/network_2d.toml");
@@ -12,7 +12,7 @@ fn small() -> NetworkConfig {
     c.topology.height = 14;
     c.simulation.duration = 8.0;
     c.recording.windows = vec![[7.0, 8.0]];
-    c.recording.probes = vec![[15, 7]];
+    c.recording.probes = vec![Probe::Flat([15, 7])];
     c
 }
 
@@ -177,6 +177,9 @@ fn bad_network_configs_are_rejected() {
         ("[38, 20]", "[50, 20]"),
         ("weight = 0.6", "weight = 0.6\nplastic = true"),
         ("inputs  = 60", "input = 60"),
+        ("weight  = 0.5", "weight = 0.0"),
+        ("height = 40", "height = 40\ndepth = 0"),
+        ("[38, 20]", "[38, 20, 1]"),
     ] {
         assert!(CONFIG.contains(from), "{from}");
         assert!(
@@ -184,4 +187,68 @@ fn bad_network_configs_are_rejected() {
             "{to}"
         );
     }
+}
+
+/// The layered example, smaller and shorter.
+fn small_block() -> NetworkConfig {
+    let text = include_str!("../configs/block_3d.toml")
+        .replace("rows    = [0, 16]", "rows    = [0, 10]")
+        .replace("height = 16", "height = 10");
+    let mut c = NetworkConfig::parse(&text.replace("[15, 8, ", "[15, 5, ")).unwrap();
+    c.simulation.duration = 9.0;
+    c.recording.windows.clear();
+    c
+}
+
+#[test]
+fn block_connections_are_measured_in_three_dimensions() {
+    let c = small_block();
+    let network = Network::new(&c);
+    assert_eq!(network.inhibitory.len(), 30 * 10 * 6);
+    let t = &c.topology;
+    assert_eq!(t.index([3, 4, 5]), 5 * 300 + 4 * 30 + 3);
+    assert_eq!(t.place(t.index([3, 4, 5])), [3, 4, 5]);
+
+    let mut upward = 0;
+    for (l, _) in network.synapses() {
+        let (a, b) = (t.place(l.source as usize), t.place(l.target as usize));
+        let squares = (0..3).map(|k| (a[k].abs_diff(b[k]) as f64).powi(2));
+        assert!(squares.sum::<f64>().sqrt() <= 8.0);
+        let (from, to) = (a[2] / 2, b[2] / 2);
+        match l.site {
+            // Between pairs of layers: up onto basal, down onto apical.
+            Site::Apical => assert_eq!(from, to + 1),
+            Site::Basal => assert!(to == from || to == from + 1),
+            Site::Soma => assert_eq!(from, to),
+        }
+        upward += (to > from) as usize;
+    }
+    assert!(upward > 0);
+}
+
+#[test]
+fn direction_learning_spreads_upwards_only_through_connections() {
+    let middle_bias = |connected: bool| {
+        let mut c = small_block();
+        if !connected {
+            c.connection
+                .retain(|k| k.same_region || k.site == Site::Apical);
+        }
+        let layers = Network::new(&c).run().learned_by_layer;
+        let mean = |sign: i32| {
+            let near = layers[2].iter().chain(&layers[3]);
+            let x: Vec<f64> = near
+                .filter(|(o, _)| (1..=4).contains(&(o * sign)))
+                .map(|(_, w)| *w)
+                .collect();
+            x.iter().sum::<f64>() / x.len() as f64
+        };
+        mean(1) - mean(-1)
+    };
+    let (connected, cut) = (middle_bias(true), middle_bias(false));
+    println!("connected {connected:.2}, cut {cut:.2}");
+    assert!(
+        connected > 1.0 && cut.abs() < 0.5,
+        "connected {connected:.2}, cut {cut:.2}"
+    );
 }

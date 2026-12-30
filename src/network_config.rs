@@ -37,18 +37,42 @@ pub struct Simulation {
     pub seed: u64,
 }
 
-/// A rectangular sheet with one neuron per site.
+/// A rectangular sheet, or a block of several layers, with one neuron per site.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Topology {
     pub width: usize,
     pub height: usize,
+    /// Number of layers, one site apart. 1 makes a flat sheet.
+    #[serde(default = "one")]
+    pub depth: usize,
     pub inhibitory_fraction: f64,
     /// Length over which apical synapses are scattered, in um.
     pub apical_length: f64,
     /// Transmission delay: delay_base + distance * delay_per_site.
     pub delay_base: f64,
     pub delay_per_site: f64,
+}
+
+fn one() -> usize {
+    1
+}
+
+impl Topology {
+    pub fn neurons(&self) -> usize {
+        self.width * self.height * self.depth
+    }
+
+    pub fn index(&self, [column, row, layer]: [usize; 3]) -> usize {
+        (layer * self.height + row) * self.width + column
+    }
+
+    /// Column, row and layer of a neuron.
+    pub fn place(&self, neuron: usize) -> [usize; 3] {
+        let sheet = self.width * self.height;
+        let within = neuron % sheet;
+        [within % self.width, within / self.width, neuron / sheet]
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -101,19 +125,24 @@ pub enum Site {
     Apical,
 }
 
-/// A named rectangle of the sheet, as [first, end) ranges.
+/// A named box, as [first, end) ranges.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
     pub name: String,
     pub columns: [usize; 2],
     pub rows: [usize; 2],
+    /// All layers if not given.
+    pub layers: Option<[usize; 2]>,
 }
 
 impl Region {
-    pub fn contains(&self, neuron: usize, sheet_width: usize) -> bool {
-        let (x, y) = (neuron % sheet_width, neuron / sheet_width);
-        (self.columns[0]..self.columns[1]).contains(&x) && (self.rows[0]..self.rows[1]).contains(&y)
+    pub fn contains(&self, neuron: usize, topology: &Topology) -> bool {
+        let [x, y, z] = topology.place(neuron);
+        let within = |[first, end]: [usize; 2], i| (first..end).contains(&i);
+        within(self.columns, x)
+            && within(self.rows, y)
+            && self.layers.is_none_or(|layers| within(layers, z))
     }
 }
 
@@ -190,7 +219,8 @@ pub struct InputSource {
     pub when: Option<Sense>,
 }
 
-/// A vertical bar that sweeps across the sheet; input is on only under it.
+/// A bar spanning all rows and layers that sweeps across the columns; input is
+/// on only under it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bar {
@@ -221,13 +251,30 @@ impl Bar {
     }
 }
 
+/// A neuron given as [column, row] in the first layer, or [column, row, layer].
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(untagged)]
+pub enum Probe {
+    Flat([usize; 2]),
+    Deep([usize; 3]),
+}
+
+impl Probe {
+    pub fn place(self) -> [usize; 3] {
+        match self {
+            Probe::Flat([column, row]) => [column, row, 0],
+            Probe::Deep(place) => place,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recording {
     /// Stretches recorded in full, as [start, end] in seconds.
     pub windows: Vec<[f64; 2]>,
-    /// Neurons whose potentials are recorded, as [column, row].
-    pub probes: Vec<[usize; 2]>,
+    /// Neurons whose potentials are recorded.
+    pub probes: Vec<Probe>,
     /// Interval between potential samples, in ms.
     pub probe_interval: f64,
     /// Bin for the population rates over the whole run, in ms.
@@ -248,7 +295,9 @@ impl NetworkConfig {
     fn validate_regions(&self) -> Result<(), String> {
         for (i, r) in self.region.iter().enumerate() {
             let fits = |[a, b]: [usize; 2], size| a < b && b <= size;
-            if !(fits(r.columns, self.topology.width) && fits(r.rows, self.topology.height)) {
+            let t = &self.topology;
+            let layers = r.layers.unwrap_or([0, t.depth]);
+            if !(fits(r.columns, t.width) && fits(r.rows, t.height) && fits(layers, t.depth)) {
                 return Err(format!("region {}: empty or off the sheet", r.name));
             }
             if self.region[..i].iter().any(|other| other.name == r.name) {
@@ -328,8 +377,8 @@ impl NetworkConfig {
                 return Err(format!("{name} must be positive, got {value}"));
             }
         }
-        if t.width == 0 || t.height == 0 {
-            return Err("topology.width and height must be at least 1".into());
+        if t.neurons() == 0 {
+            return Err("topology.width, height and depth must be at least 1".into());
         }
         if !(0.0..=1.0).contains(&t.inhibitory_fraction) {
             return Err("topology.inhibitory_fraction must be between 0 and 1".into());
@@ -359,6 +408,12 @@ impl NetworkConfig {
             if c.rewarded && self.reward_plasticity.is_none() {
                 return Err("rewarded connections need [reward_plasticity]".into());
             }
+            if (c.plastic || c.rewarded) && c.weight == 0.0 {
+                return Err(format!(
+                    "connection {}: a learning connection cannot start at zero weight",
+                    i + 1
+                ));
+            }
             if c.plastic && !can_learn {
                 return Err(format!(
                     "connection {}: only excitatory inputs to excitatory dendrites can be plastic",
@@ -383,9 +438,10 @@ impl NetworkConfig {
                 ));
             }
         }
-        for [x, y] in &r.probes {
-            if *x >= t.width || *y >= t.height {
-                return Err(format!("recording probe [{x}, {y}] is off the sheet"));
+        for probe in &r.probes {
+            let [x, y, z] = probe.place();
+            if x >= t.width || y >= t.height || z >= t.depth {
+                return Err(format!("recording probe [{x}, {y}, {z}] is off the sheet"));
             }
         }
         Ok(())
